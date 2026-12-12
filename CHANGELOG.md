@@ -14,6 +14,10 @@
   with the shared typography, and cached `getBBox` text measurement.
 - Add `Colors` (`css`, `rgba`) and the browser port of `ColorPalettes`: the same palette functions
   and `ColorPaletteEnum` values as the haxeui backend, now over plain `Int` colors.
+- Add the chart shell: `Chart` owns the container, the renderer and a `PlotRect`.
+- Add the minimal `ResizeObserver` extern in `hxchart-js/hxchart/js/utils/ResizeObserver.hx`.
+- Mount an empty `{trails: []}` chart in `#slot-svg`; the demo grid follows the window width so the
+  plot rect re-lays out, while `#slot-canvas` and `#slot-webgl` keep their placeholders.
 
 ### Patch changes
 
