@@ -1,0 +1,23 @@
+{
+    "name": "hxchart-js",
+    "url": "https://github.com/TaarSirion/hxchart-js",
+    "license": "MIT",
+    "tags": [
+        "hxchart",
+        "chart",
+        "js",
+        "browser",
+        "svg",
+        "canvas",
+        "webgl"
+    ],
+    "description": "Browser backend of the hxchart family: draws a chart spec directly into the browser with pluggable SVG, Canvas and WebGL renderers.",
+    "version": "0.1.0",
+    "releasenote": "Initial skeleton: build, demo shell and the three renderer slots.",
+    "contributors": [
+        "TaarSirion"
+    ],
+    "dependencies": {
+        "hxchart-core": ""
+    }
+}

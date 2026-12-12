@@ -1,0 +1,4 @@
+-cp local
+-main Main
+-lib hxchart-core
+-js Export/html/main.js

@@ -1,0 +1,4 @@
+Export/
+node_modules/
+*.log
+local/
