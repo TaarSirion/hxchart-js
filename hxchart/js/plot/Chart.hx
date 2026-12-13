@@ -1,8 +1,18 @@
 package hxchart.js.plot;
 
+import hxchart.core.axis.AxisInfo;
+import hxchart.core.coordinates.CoordinateSystem;
 import hxchart.core.spec.ChartSpec;
 import hxchart.core.spec.NormalizedChart;
 import hxchart.core.spec.SpecTools;
+import hxchart.core.tickinfo.DateTickInfo;
+import hxchart.core.tickinfo.NumericTickInfo;
+import hxchart.core.tickinfo.TickInfo;
+import hxchart.core.trails.TrailInfo;
+import hxchart.core.utils.Point;
+import hxchart.js.axis.Axis;
+import hxchart.js.axis.Axis.AxisLayout;
+import hxchart.js.axis.AxisTools;
 import hxchart.js.colors.ColorPalettes;
 import hxchart.js.render.Layer;
 import hxchart.js.render.Renderer;
@@ -12,43 +22,66 @@ import hxchart.js.render.SvgRenderer;
 import hxchart.js.utils.ResizeObserver;
 import js.html.Element;
 
+private typedef PlotSpan = {
+	xInfo:AxisInfo,
+	yInfo:AxisInfo,
+	xStart:Point,
+	yStart:Point,
+	xLength:Float,
+	yLength:Float
+};
+
 /**
- * Owns one chart's container, renderer and plot rect. The spec is normalized once when the chart
- * is created and the renderer kind is fixed then too. `resize()` re-reads the container size and
- * repaints; a `ResizeObserver` calls it whenever the container changes size. `destroy()` is
- * idempotent and releases the renderer and the container reference.
+ * Owns one chart's container, renderer, axis overlay and plot rect. The spec is normalized
+ * once when the chart is created, which also fixes the axes and the renderer kind. `resize()`
+ * re-reads the container size and repaints; a `ResizeObserver` calls it whenever the container
+ * changes size. `destroy()` is idempotent and releases the renderer and the container
+ * reference.
+ *
+ * `axes` is keyed by axis id; every axis carries the pair key it belongs to. The plot rect is
+ * derived from the pair's measured tick margins, and `coreCoordinateSystem` is that same span
+ * in axis layout units (the space `ConvertCoords` maps from). Tick margins only ever grow, so a
+ * chart that gains a wider label keeps its layout instead of oscillating between frames. With
+ * more than one axis pair, the first pair defines the chart-wide plot rect.
  */
 class Chart<Tx, Ty> {
-	// TODO(06): replaced by measured axis gutters
-	static final PROVISIONAL_MARGIN_LEFT:Float = 60;
-	static final PROVISIONAL_MARGIN_RIGHT:Float = 20;
-	static final PROVISIONAL_MARGIN_TOP:Float = 30;
-	static final PROVISIONAL_MARGIN_BOTTOM:Float = 40;
-
 	static final CHART_BACKGROUND_COLOR:Int = 0xFFFFFF;
 	static final PLOT_BACKGROUND_COLOR:Int = 0xFFFFFF;
 	static final PLOT_BORDER_COLOR:Int = 0x333333;
 	static final PLOT_BORDER_WIDTH:Float = 1;
 	static final FULL_ALPHA:Float = 1;
+	static final MARGIN_TOLERANCE:Float = 0.25;
+	static final MINIMUM_AXIS_CHART_SIZE:Float = 40;
+	static final MAX_PERCENT:Float = 100;
+	static final MINIMUM_EXTENT:Float = 0;
 
 	public var spec:Null<ChartSpec<Tx, Ty>>;
 	public var plotRect:PlotRect;
 	public var container:Element;
+	public var axes:Map<String, Axis> = new Map();
+	public var coreCoordinateSystem:CoordinateSystem;
 
 	var renderer:Null<Renderer>;
 	var normalized:Null<NormalizedChart<Tx, Ty>>;
 	var resizeObserver:Null<ResizeObserver>;
+	var axisLayouts:Map<String, AxisLayout> = new Map();
+	var axisOrder:Array<Axis> = [];
+	var primaryLayout:Null<AxisLayout>;
+	var originalTickInfos:Map<String, TickInfo> = new Map();
+	var originalTickMargins:Map<String, Float> = new Map();
 
 	@:keep
 	public function new(spec:ChartSpec<Tx, Ty>, container:Element, ?renderer:RendererKind) {
 		this.spec = spec;
 		this.container = container;
 		this.plotRect = {x: 0, y: 0, width: 0, height: 0};
+		this.coreCoordinateSystem = new CoordinateSystem();
 		this.normalized = normalizeSpec(spec);
 		container.innerHTML = "";
 		final createdRenderer = createRenderer(renderer);
 		this.renderer = createdRenderer;
 		createdRenderer.mount(container);
+		buildAxes();
 		final observer = new ResizeObserver(() -> resize());
 		this.resizeObserver = observer;
 		observer.observe(container);
@@ -77,7 +110,6 @@ class Chart<Tx, Ty> {
 			return;
 		}
 		currentRenderer.size(width, height);
-		plotRect = plotRectFor(width, height);
 		repaint(currentRenderer, width, height);
 	}
 
@@ -111,22 +143,275 @@ class Chart<Tx, Ty> {
 		}
 	}
 
-	static function plotRectFor(width:Float, height:Float):PlotRect {
-		return {
-			x: PROVISIONAL_MARGIN_LEFT,
-			y: PROVISIONAL_MARGIN_TOP,
-			width: Math.max(0, width - PROVISIONAL_MARGIN_LEFT - PROVISIONAL_MARGIN_RIGHT),
-			height: Math.max(0, height - PROVISIONAL_MARGIN_TOP - PROVISIONAL_MARGIN_BOTTOM)
-		};
+	function buildAxes():Void {
+		final currentNormalized = normalized;
+		if (currentNormalized == null) {
+			return;
+		}
+		for (trail in currentNormalized.trails) {
+			if (trail.type == pie || trail.type == geo) {
+				continue;
+			}
+			final pairKey = pairKeyOf(trail);
+			if (pairKey == null || axisLayouts.exists(pairKey)) {
+				continue;
+			}
+			final infos = axisInfosForPair(pairKey);
+			if (infos == null) {
+				continue;
+			}
+			final created = new AxisLayout(pairKey, infos);
+			axisLayouts.set(pairKey, created);
+			if (primaryLayout == null) {
+				primaryLayout = created;
+			}
+			addAxes(created, infos);
+		}
+		logOriginalDomains();
+	}
+
+	function addAxes(layout:AxisLayout, infos:Array<AxisInfo>):Void {
+		for (info in infos) {
+			if (axes.exists(info.id)) {
+				continue;
+			}
+			final axis = new Axis(layout.pairKey, info);
+			axis.attach(layout);
+			axes.set(info.id, axis);
+			axisOrder.push(axis);
+			final tickInfo = info.tickInfo;
+			if (tickInfo != null) {
+				originalTickInfos.set(info.id, tickInfo);
+				originalTickMargins.set(info.id, info.tickMargin);
+			}
+		}
+	}
+
+	function axisInfosForPair(pairKey:String):Null<Array<AxisInfo>> {
+		final currentNormalized = normalized;
+		if (currentNormalized == null) {
+			return null;
+		}
+		var plot:Null<Array<AxisInfo>> = null;
+		var value:Null<AxisInfo> = null;
+		for (trail in currentNormalized.trails) {
+			if (pairKeyOf(trail) != pairKey) {
+				continue;
+			}
+			if (plot == null) {
+				plot = trail.axisInfo;
+			}
+			if (value == null) {
+				value = trail.valueAxisInfo;
+			}
+		}
+		if (plot == null) {
+			return null;
+		}
+		final infos = plot.copy();
+		if (value != null && !hasAxis(infos, value.id)) {
+			infos.push(value);
+		}
+		return infos;
+	}
+
+	static function hasAxis(infos:Array<AxisInfo>, id:String):Bool {
+		for (info in infos) {
+			if (info.id == id) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	static function pairKeyOf<TrailX, TrailY>(trail:TrailInfo<TrailX, TrailY>):Null<String> {
+		final infos = trail.axisInfo;
+		if (infos == null || infos.length < 2) {
+			return null;
+		}
+		return infos[0].id + "|" + infos[1].id;
+	}
+
+	function logOriginalDomains():Void {
+		for (axis in axisOrder) {
+			final domain = domainOf(originalTickInfos.get(axis.info.id));
+			if (domain == null) {
+				continue;
+			}
+			trace('hxchart-js axis "${axis.info.id}" original domain: ${domain.min} .. ${domain.max}');
+		}
+	}
+
+	static function domainOf(tickInfo:Null<TickInfo>):Null<{min:Float, max:Float}> {
+		if (tickInfo == null) {
+			return null;
+		}
+		if (Std.isOfType(tickInfo, NumericTickInfo)) {
+			final numeric = cast(tickInfo, NumericTickInfo);
+			return {min: numeric.min, max: numeric.max};
+		}
+		if (Std.isOfType(tickInfo, DateTickInfo)) {
+			final dated = cast(tickInfo, DateTickInfo);
+			final minDate = dated.min;
+			final maxDate = dated.max;
+			if (minDate == null || maxDate == null) {
+				return null;
+			}
+			return {min: minDate.getTime(), max: maxDate.getTime()};
+		}
+		return null;
 	}
 
 	function repaint(renderer:Renderer, width:Float, height:Float):Void {
+		refreshLayouts(width, height);
+		if (growGutters(renderer, width, height)) {
+			refreshLayouts(width, height);
+		}
+		final layout = primaryLayout;
+		if (layout != null) {
+			plotRect = plotRectOf(layout, width, height);
+			coreCoordinateSystem = coreSpanOf(layout);
+		} else {
+			plotRect = {x: 0, y: 0, width: width, height: height};
+			coreCoordinateSystem = new CoordinateSystem();
+		}
 		renderer.beginLayer(Layer.data);
 		drawFrame(renderer, plotRect, width, height);
 		renderer.endLayer();
-		clearLayer(renderer, Layer.axisOverlay);
+		drawAxisOverlay(renderer);
 		clearLayer(renderer, Layer.layout);
 		clearLayer(renderer, Layer.hover);
+	}
+
+	function refreshLayouts(width:Float, height:Float):Void {
+		for (pairKey => layout in axisLayouts) {
+			layout.setSize(width, height);
+			layout.refresh();
+		}
+		for (axis in axisOrder) {
+			axis.refresh();
+		}
+	}
+
+	function growGutters(renderer:Renderer, width:Float, height:Float):Bool {
+		if (width < MINIMUM_AXIS_CHART_SIZE || height < MINIMUM_AXIS_CHART_SIZE) {
+			return false;
+		}
+		var changed = false;
+		for (axis in axisOrder) {
+			final layout = axisLayouts.get(axis.pairKey);
+			if (layout == null) {
+				continue;
+			}
+			final measured = axis.measure(renderer);
+			if (axis.info.isValueAxis()) {
+				changed = growEndMargin(layout, measured.endThickness, width) || changed;
+				continue;
+			}
+			if (axis.info.rotation != 0 && axis.info.rotation != 90) {
+				continue;
+			}
+			final dimension = axis.info.rotation == 0 ? height : width;
+			changed = growNearMargin(layout, axis.info.rotation, measured.thickness, dimension) || changed;
+		}
+		return changed;
+	}
+
+	static function growNearMargin(layout:AxisLayout, rotation:Int, neededPixels:Float, dimension:Float):Bool {
+		final perpendicular = layout.plotAxis(rotation == 0 ? 90 : 0);
+		final zero = layout.zeroPoint();
+		if (perpendicular == null || zero == null) {
+			return false;
+		}
+		final neededCore = marginFor(neededPixels, dimension);
+		final zeroOffset = rotation == 0 ? zero.y : zero.x;
+		if (zeroOffset >= neededCore - MARGIN_TOLERANCE || perpendicular.tickMargin >= neededCore) {
+			return false;
+		}
+		perpendicular.tickMargin = neededCore;
+		return true;
+	}
+
+	static function growEndMargin(layout:AxisLayout, neededPixels:Float, width:Float):Bool {
+		final horizontal = layout.plotAxis(0);
+		if (horizontal == null) {
+			return false;
+		}
+		final neededCore = marginFor(neededPixels, width);
+		final endMargin = horizontal.endMargin;
+		final current = endMargin != null ? endMargin : horizontal.tickMargin;
+		if (neededCore <= current + MARGIN_TOLERANCE) {
+			return false;
+		}
+		horizontal.endMargin = neededCore;
+		return true;
+	}
+
+	static function marginFor(neededPixels:Float, dimension:Float):Float {
+		if (dimension <= 0) {
+			return 0;
+		}
+		return Math.min(neededPixels / dimension * MAX_PERCENT, AxisTools.MAX_TICK_MARGIN);
+	}
+
+	static function plotRectOf(layout:AxisLayout, width:Float, height:Float):PlotRect {
+		final span = plotSpanOf(layout);
+		if (span == null) {
+			return {x: 0, y: 0, width: width, height: height};
+		}
+		final left = width * (span.xStart.x + span.xInfo.tickMargin) / MAX_PERCENT;
+		final right = width * (span.xStart.x + span.xLength - span.xInfo.farTickMargin()) / MAX_PERCENT;
+		final top = height - height * (span.yStart.y + span.yLength - span.yInfo.farTickMargin()) / MAX_PERCENT;
+		final bottom = height - height * (span.yStart.y + span.yInfo.tickMargin) / MAX_PERCENT;
+		return {
+			x: left,
+			y: top,
+			width: Math.max(MINIMUM_EXTENT, right - left),
+			height: Math.max(MINIMUM_EXTENT, bottom - top)
+		};
+	}
+
+	static function coreSpanOf(layout:AxisLayout):CoordinateSystem {
+		final span = new CoordinateSystem();
+		final plotSpan = plotSpanOf(layout);
+		if (plotSpan == null) {
+			return span;
+		}
+		span.start = new Point(plotSpan.xStart.x + plotSpan.xInfo.tickMargin, plotSpan.yStart.y + plotSpan.yInfo.tickMargin);
+		span.end = new Point(plotSpan.xStart.x + plotSpan.xLength - plotSpan.xInfo.farTickMargin(),
+			plotSpan.yStart.y + plotSpan.yLength - plotSpan.yInfo.farTickMargin());
+		return span;
+	}
+
+	static function plotSpanOf(layout:AxisLayout):Null<PlotSpan> {
+		final xInfo = layout.plotAxis(0);
+		final yInfo = layout.plotAxis(90);
+		if (xInfo == null || yInfo == null) {
+			return null;
+		}
+		final xStart = xInfo.start;
+		final yStart = yInfo.start;
+		final xLength = xInfo.length;
+		final yLength = yInfo.length;
+		if (xStart == null || yStart == null || xLength == null || yLength == null) {
+			return null;
+		}
+		return {
+			xInfo: xInfo,
+			yInfo: yInfo,
+			xStart: xStart,
+			yStart: yStart,
+			xLength: xLength,
+			yLength: yLength
+		};
+	}
+
+	function drawAxisOverlay(renderer:Renderer):Void {
+		renderer.beginLayer(Layer.axisOverlay);
+		for (axis in axisOrder) {
+			axis.draw(renderer, plotRect);
+		}
+		renderer.endLayer();
 	}
 
 	static function drawFrame(renderer:Renderer, plotRect:PlotRect, width:Float, height:Float):Void {

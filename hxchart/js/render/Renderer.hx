@@ -77,6 +77,13 @@ interface Renderer {
 	public function text(x:Float, y:Float, value:String, size:Float, color:Int, align:TextAlign, baseline:TextBaseline):Void;
 
 	/**
+	 * Draws one line of `value` like `text`, then rotates the glyph run clockwise by
+	 * `rotation` degrees around its anchor (`x`, `y`). `rotation` 0 is identical to `text`.
+	 */
+	public function textRotated(x:Float, y:Float, value:String, size:Float, color:Int, align:TextAlign, baseline:TextBaseline,
+		rotation:Float):Void;
+
+	/**
 	 * Measures `value` at `size` in CSS pixels without drawing it, for the `TextStyle.FAMILY` font.
 	 */
 	public function measureText(value:String, size:Float):{width:Float, height:Float};

@@ -89,6 +89,16 @@ class SvgRenderer implements Renderer {
 	}
 
 	public function text(x:Float, y:Float, value:String, size:Float, color:Int, align:TextAlign, baseline:TextBaseline):Void {
+		drawText(x, y, value, size, color, align, baseline, 0);
+	}
+
+	public function textRotated(x:Float, y:Float, value:String, size:Float, color:Int, align:TextAlign, baseline:TextBaseline,
+			rotation:Float):Void {
+		drawText(x, y, value, size, color, align, baseline, rotation);
+	}
+
+	function drawText(x:Float, y:Float, value:String, size:Float, color:Int, align:TextAlign, baseline:TextBaseline,
+			rotation:Float):Void {
 		final element = requireActivePool().take(TEXT_ELEMENT);
 		element.setAttribute("x", Std.string(x));
 		element.setAttribute("y", Std.string(y));
@@ -97,6 +107,11 @@ class SvgRenderer implements Renderer {
 		element.setAttribute("fill", Colors.css(color));
 		element.setAttribute("text-anchor", anchorOf(align));
 		element.setAttribute("dominant-baseline", baselineOf(baseline));
+		if (rotation == 0) {
+			element.removeAttribute("transform");
+		} else {
+			element.setAttribute("transform", 'rotate($rotation $x $y)');
+		}
 		element.textContent = value;
 	}
 
