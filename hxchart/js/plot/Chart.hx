@@ -28,8 +28,10 @@ import hxchart.js.render.SvgRenderer;
 import hxchart.js.render.TextStyle;
 import hxchart.js.render.TextStyle.TextAlign;
 import hxchart.js.render.TextStyle.TextBaseline;
+import hxchart.js.trails.Bar;
 import hxchart.js.trails.Scatter;
 import hxchart.js.trails.TrailRenderer;
+import hxchart.js.trails.VoteBar;
 import hxchart.js.utils.ResizeObserver;
 import js.html.Element;
 
@@ -609,14 +611,18 @@ class Chart<Tx, Ty> {
 	function createTrail(info:TrailInfo<Tx, Ty>, index:Int, renderer:Renderer):TrailRenderer<Dynamic, Dynamic> {
 		final id = info.id != null ? info.id : 'trail_$index';
 		final dynamicInfo:TrailInfo<Dynamic, Dynamic> = cast info;
+		final frameProvider:() -> TrailFrame = () -> ({
+			plotRect: plotRect,
+			coreCoordinateSystem: coreCoordinateSystem
+		});
 		final trail:TrailRenderer<Dynamic, Dynamic> = switch (info.type) {
 			case scatter | line:
-				final frameProvider:() -> TrailFrame = () -> ({
-					plotRect: plotRect,
-					coreCoordinateSystem: coreCoordinateSystem
-				});
 				new Scatter(dynamicInfo, axisLayoutFor(info), renderer, frameProvider, id);
-			case bar | voteBar | pie | geo:
+			case bar:
+				new Bar(dynamicInfo, axisLayoutFor(info), renderer, frameProvider, id);
+			case voteBar:
+				new VoteBar(dynamicInfo, axisLayoutFor(info), renderer, frameProvider, id);
+			case pie | geo:
 				throw 'trail type not implemented yet: ${info.type}';
 		}
 		trail.hiddenGroups = hiddenGroups;

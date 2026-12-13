@@ -47,6 +47,15 @@
   trails into the data layer, with the axis lines and labels in the overlay above them.
 - Add `Shapes.pointOutline`, `utils/PolylineClip` (segment-level clipping of screen-space
   polylines against the plot rect) and the demo slots for styled scatter groups and a line trail.
+- Add the bar trail renderers: `Bar` for `bar` (stacked by default and `layered` through the core
+  `hxchart.core.trails.Bar`, rounded rects from the axis tick spacing, per-group palette,
+  `BorderStyle` as an inset rounded rect, hidden-group skipping, a hover layer and rect picking)
+  and `VoteBar` for `voteBar` (categories summed by the core `hxchart.core.trails.VoteBar`, one
+  full-length track in `ChartTheme.trackColor` behind each palette bar, the `total`/`max` span and
+  the count/percent labels); `Chart` registers both next to `scatter`/`line` and builds the
+  right-edge value axis from `TrailInfo.valueAxisInfo`.
+- Add `Shapes.borderedRoundedRect` and `ConvertCoords.convertRect`, and the demo slots for stacked
+  bars, grouped bars and the default/percent/max vote-bar variants.
 
 ### Patch changes
 

@@ -13,33 +13,35 @@ class Shapes {
 	static final FULL_TURN:Float = 2 * Math.PI;
 
 	public static function rect(renderer:Renderer, x:Float, y:Float, width:Float, height:Float, color:Int, alpha:Float):Void {
-		renderer.beginPath();
-		renderer.moveTo(x, y);
-		renderer.lineTo(x + width, y);
-		renderer.lineTo(x + width, y + height);
-		renderer.lineTo(x, y + height);
-		renderer.closePath();
+		rectPath(renderer, x, y, width, height);
 		renderer.fill(color, alpha);
 	}
 
-	public static function roundedRect(renderer:Renderer, x:Float, y:Float, width:Float, height:Float, radius:Float, color:Int, alpha:Float):Void {
-		final effectiveRadius = Math.min(radius, Math.min(width, height) / 2);
-		if (effectiveRadius <= 0) {
-			rect(renderer, x, y, width, height, color, alpha);
+	public static function roundedRect(renderer:Renderer, x:Float, y:Float, width:Float, height:Float, radius:Float, color:Int,
+			alpha:Float):Void {
+		roundedRectPath(renderer, x, y, width, height, radius);
+		renderer.fill(color, alpha);
+	}
+
+	/**
+	 * Fills a rounded rectangle with an inset border: the border color fills the whole outline and
+	 * the fill color covers the inset one, leaving a band of `borderThickness` between them. A
+	 * border thickness of zero or less, or a transparent border, draws the fill alone.
+	 */
+	public static function borderedRoundedRect(renderer:Renderer, x:Float, y:Float, width:Float, height:Float, radius:Float,
+			color:Int, alpha:Float, borderColor:Int, borderAlpha:Float, borderThickness:Float):Void {
+		if (borderThickness <= 0 || borderAlpha <= 0) {
+			roundedRect(renderer, x, y, width, height, radius, color, alpha);
 			return;
 		}
-		renderer.beginPath();
-		renderer.moveTo(x + effectiveRadius, y);
-		renderer.lineTo(x + width - effectiveRadius, y);
-		renderer.arc(x + width - effectiveRadius, y + effectiveRadius, effectiveRadius, -QUARTER_TURN, 0);
-		renderer.lineTo(x + width, y + height - effectiveRadius);
-		renderer.arc(x + width - effectiveRadius, y + height - effectiveRadius, effectiveRadius, 0, QUARTER_TURN);
-		renderer.lineTo(x + effectiveRadius, y + height);
-		renderer.arc(x + effectiveRadius, y + height - effectiveRadius, effectiveRadius, QUARTER_TURN, HALF_TURN);
-		renderer.lineTo(x, y + effectiveRadius);
-		renderer.arc(x + effectiveRadius, y + effectiveRadius, effectiveRadius, HALF_TURN, THREE_QUARTER_TURN);
-		renderer.closePath();
-		renderer.fill(color, alpha);
+		roundedRect(renderer, x, y, width, height, radius, borderColor, borderAlpha);
+		final inset = Math.min(borderThickness, Math.min(width, height) / 2);
+		final innerWidth = width - 2 * inset;
+		final innerHeight = height - 2 * inset;
+		if (innerWidth <= 0 || innerHeight <= 0) {
+			return;
+		}
+		roundedRect(renderer, x + inset, y + inset, innerWidth, innerHeight, Math.max(0, radius - inset), color, alpha);
 	}
 
 	public static function circle(renderer:Renderer, cx:Float, cy:Float, radius:Float, color:Int, alpha:Float):Void {
@@ -89,6 +91,34 @@ class Shapes {
 		renderer.arc(cx, cy, outerRadius, startAngle, endAngle);
 		renderer.closePath();
 		renderer.fill(color, alpha);
+	}
+
+	static function rectPath(renderer:Renderer, x:Float, y:Float, width:Float, height:Float):Void {
+		renderer.beginPath();
+		renderer.moveTo(x, y);
+		renderer.lineTo(x + width, y);
+		renderer.lineTo(x + width, y + height);
+		renderer.lineTo(x, y + height);
+		renderer.closePath();
+	}
+
+	static function roundedRectPath(renderer:Renderer, x:Float, y:Float, width:Float, height:Float, radius:Float):Void {
+		final effectiveRadius = Math.min(radius, Math.min(width, height) / 2);
+		if (effectiveRadius <= 0) {
+			rectPath(renderer, x, y, width, height);
+			return;
+		}
+		renderer.beginPath();
+		renderer.moveTo(x + effectiveRadius, y);
+		renderer.lineTo(x + width - effectiveRadius, y);
+		renderer.arc(x + width - effectiveRadius, y + effectiveRadius, effectiveRadius, -QUARTER_TURN, 0);
+		renderer.lineTo(x + width, y + height - effectiveRadius);
+		renderer.arc(x + width - effectiveRadius, y + height - effectiveRadius, effectiveRadius, 0, QUARTER_TURN);
+		renderer.lineTo(x + effectiveRadius, y + height);
+		renderer.arc(x + effectiveRadius, y + height - effectiveRadius, effectiveRadius, QUARTER_TURN, HALF_TURN);
+		renderer.lineTo(x, y + effectiveRadius);
+		renderer.arc(x + effectiveRadius, y + effectiveRadius, effectiveRadius, HALF_TURN, THREE_QUARTER_TURN);
+		renderer.closePath();
 	}
 
 	static function addPointsToPath(renderer:Renderer, points:Array<Point>):Void {

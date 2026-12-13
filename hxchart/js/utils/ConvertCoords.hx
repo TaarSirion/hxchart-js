@@ -19,6 +19,22 @@ class ConvertCoords {
 	}
 
 	/**
+	 * Converts a core-space rectangle, given by its low corner (left, bottom) and its high corner
+	 * (right, top), into a screen-space rectangle with a top-left origin and positive extents. The
+	 * y-axis flip makes the screen top come from the core high corner.
+	 */
+	public static function convertRect(core:CoordinateSystem, plot:PlotRect, low:Point, high:Point):PlotRect {
+		final first = convertFromCore(core, plot, low);
+		final second = convertFromCore(core, plot, high);
+		return {
+			x: Math.min(first.x, second.x),
+			y: Math.min(first.y, second.y),
+			width: Math.abs(second.x - first.x),
+			height: Math.abs(second.y - first.y)
+		};
+	}
+
+	/**
 	 * Scales a size measured against an old range onto a new range. A degenerate old range
 	 * returns 0 instead of dividing by zero.
 	 */
