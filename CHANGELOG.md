@@ -56,6 +56,15 @@
   right-edge value axis from `TrailInfo.valueAxisInfo`.
 - Add `Shapes.borderedRoundedRect` and `ConvertCoords.convertRect`, and the demo slots for stacked
   bars, grouped bars and the default/percent/max vote-bar variants.
+- Add the axis-free trail renderers: `Pie` for `pie` (one `Shapes.annulusSector` per slice over the
+  core `hxchart.core.trails.Pie` angles and per-group palette, the clamped `TrailStyle.innerRadius`
+  donut hole, the core border as a stroked sector outline, hidden-group skipping, centre-relative
+  angle/radius picking and a brighter hover-layer slice) and `Geo` for `geo` (the core
+  `hxchart.core.trails.Geo` Equal Earth projection fitted into the plot rect with one uniform
+  scale, one closed region per outer ring filled with its group palette color and bordered, holes
+  attached to their smallest containing outer ring as extra subpaths so the fill rule punches
+  them, hidden-group skipping, point-in-polygon picking and a hover-layer highlight); `Chart`
+  registers both and no longer needs an axis pair for them.
 
 ### Patch changes
 

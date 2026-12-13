@@ -82,6 +82,20 @@ class Shapes {
 	 * radians. The inner boundary is traced back so the sector has no hole.
 	 */
 	public static function annulusSector(renderer:Renderer, cx:Float, cy:Float, innerRadius:Float, outerRadius:Float, startAngle:Float, endAngle:Float, color:Int, alpha:Float):Void {
+		annulusSectorPath(renderer, cx, cy, innerRadius, outerRadius, startAngle, endAngle);
+		renderer.fill(color, alpha);
+	}
+
+	/**
+	 * Strokes the outline of the ring segment drawn by `annulusSector`, including its two radial
+	 * edges, with `thickness` CSS pixels.
+	 */
+	public static function annulusSectorOutline(renderer:Renderer, cx:Float, cy:Float, innerRadius:Float, outerRadius:Float, startAngle:Float, endAngle:Float, thickness:Float, color:Int, alpha:Float):Void {
+		annulusSectorPath(renderer, cx, cy, innerRadius, outerRadius, startAngle, endAngle);
+		renderer.stroke(thickness, color, alpha);
+	}
+
+	static function annulusSectorPath(renderer:Renderer, cx:Float, cy:Float, innerRadius:Float, outerRadius:Float, startAngle:Float, endAngle:Float):Void {
 		final innerEnd = pointOnCircle(cx, cy, innerRadius, endAngle);
 		final outerStart = pointOnCircle(cx, cy, outerRadius, startAngle);
 		renderer.beginPath();
@@ -90,7 +104,6 @@ class Shapes {
 		renderer.lineTo(outerStart.x, outerStart.y);
 		renderer.arc(cx, cy, outerRadius, startAngle, endAngle);
 		renderer.closePath();
-		renderer.fill(color, alpha);
 	}
 
 	static function rectPath(renderer:Renderer, x:Float, y:Float, width:Float, height:Float):Void {

@@ -29,6 +29,8 @@ import hxchart.js.render.TextStyle;
 import hxchart.js.render.TextStyle.TextAlign;
 import hxchart.js.render.TextStyle.TextBaseline;
 import hxchart.js.trails.Bar;
+import hxchart.js.trails.Geo;
+import hxchart.js.trails.Pie;
 import hxchart.js.trails.Scatter;
 import hxchart.js.trails.TrailRenderer;
 import hxchart.js.trails.VoteBar;
@@ -622,8 +624,10 @@ class Chart<Tx, Ty> {
 				new Bar(dynamicInfo, axisLayoutFor(info), renderer, frameProvider, id);
 			case voteBar:
 				new VoteBar(dynamicInfo, axisLayoutFor(info), renderer, frameProvider, id);
-			case pie | geo:
-				throw 'trail type not implemented yet: ${info.type}';
+			case pie:
+				new Pie(dynamicInfo, renderer, frameProvider, id);
+			case geo:
+				new Geo(dynamicInfo, renderer, frameProvider, id);
 		}
 		trail.hiddenGroups = hiddenGroups;
 		return trail;
