@@ -1,6 +1,8 @@
 package hxchart.js.plot;
 
 import hxchart.core.axis.AxisInfo;
+import hxchart.core.chart.Invalidation;
+import hxchart.core.chart.InvalidationFlag;
 import hxchart.core.coordinates.CoordinateSystem;
 import hxchart.core.legend.LegendPosition;
 import hxchart.core.spec.ChartSpec;
@@ -26,6 +28,8 @@ import hxchart.js.render.SvgRenderer;
 import hxchart.js.render.TextStyle;
 import hxchart.js.render.TextStyle.TextAlign;
 import hxchart.js.render.TextStyle.TextBaseline;
+import hxchart.js.trails.Scatter;
+import hxchart.js.trails.TrailRenderer;
 import hxchart.js.utils.ResizeObserver;
 import js.html.Element;
 
@@ -77,6 +81,12 @@ class Chart<Tx, Ty> {
 	public var axes:Map<String, Axis> = new Map();
 	public var coreCoordinateSystem:CoordinateSystem;
 	public var legend:Null<Legend>;
+
+	/** One renderer per normalized trail, in trail order. */
+	public var trails:Array<TrailRenderer<Dynamic, Dynamic>> = [];
+
+	/** Pending invalidation flags per trail, aligned with `trails`; consumed by the next draw. */
+	public var trailInvalidations:Array<Null<Invalidation>> = [];
 
 	/** Group names toggled off through the legend; every draw reads it so a redraw dims the node. */
 	public var hiddenGroups:Map<String, Bool> = new Map();
@@ -146,6 +156,8 @@ class Chart<Tx, Ty> {
 			currentRenderer.destroy();
 			renderer = null;
 		}
+		trails = [];
+		trailInvalidations = [];
 		container = null;
 	}
 
@@ -302,7 +314,8 @@ class Chart<Tx, Ty> {
 	function repaint(renderer:Renderer, width:Float, height:Float):Void {
 		final frame = measureLayout(renderer, width, height);
 		refreshLayouts(frame.area);
-		if (growGutters(renderer)) {
+		final didGrowGutters = growGutters(renderer);
+		if (didGrowGutters) {
 			refreshLayouts(frame.area);
 		}
 		final layout = primaryLayout;
@@ -313,10 +326,15 @@ class Chart<Tx, Ty> {
 			plotRect = frame.area;
 			coreCoordinateSystem = new CoordinateSystem();
 		}
+		drawAxisOverlay(renderer);
+		ensureTrails(renderer);
 		renderer.beginLayer(Layer.data);
 		drawFrame(renderer, plotRect, width, height);
+		for (axis in axisOrder) {
+			axis.drawGridlines(renderer, plotRect);
+		}
+		drawTrails(didGrowGutters);
 		renderer.endLayer();
-		drawAxisOverlay(renderer);
 		drawLayoutDecorations(renderer, width, frame);
 		clearLayer(renderer, Layer.hover);
 	}
@@ -569,9 +587,66 @@ class Chart<Tx, Ty> {
 	function drawAxisOverlay(renderer:Renderer):Void {
 		renderer.beginLayer(Layer.axisOverlay);
 		for (axis in axisOrder) {
-			axis.draw(renderer, plotRect);
+			axis.draw(renderer);
 		}
 		renderer.endLayer();
+	}
+
+	function ensureTrails(renderer:Renderer):Void {
+		final currentNormalized = normalized;
+		if (currentNormalized == null) {
+			return;
+		}
+		for (index => info in currentNormalized.trails) {
+			if (index < trails.length) {
+				continue;
+			}
+			trails.push(createTrail(info, index, renderer));
+			trailInvalidations.push(null);
+		}
+	}
+
+	function createTrail(info:TrailInfo<Tx, Ty>, index:Int, renderer:Renderer):TrailRenderer<Dynamic, Dynamic> {
+		final id = info.id != null ? info.id : 'trail_$index';
+		final dynamicInfo:TrailInfo<Dynamic, Dynamic> = cast info;
+		final trail:TrailRenderer<Dynamic, Dynamic> = switch (info.type) {
+			case scatter | line:
+				final frameProvider:() -> TrailFrame = () -> ({
+					plotRect: plotRect,
+					coreCoordinateSystem: coreCoordinateSystem
+				});
+				new Scatter(dynamicInfo, axisLayoutFor(info), renderer, frameProvider, id);
+			case bar | voteBar | pie | geo:
+				throw 'trail type not implemented yet: ${info.type}';
+		}
+		trail.hiddenGroups = hiddenGroups;
+		return trail;
+	}
+
+	function axisLayoutFor(info:TrailInfo<Tx, Ty>):AxisLayout {
+		final pairKey = pairKeyOf(info);
+		final layout = pairKey != null ? axisLayouts.get(pairKey) : null;
+		if (layout == null) {
+			throw 'Chart: no axis layout for trail "${info.id}"';
+		}
+		return layout;
+	}
+
+	function drawTrails(axesMoved:Bool):Void {
+		for (index => trail in trails) {
+			trail.refresh(flagsFor(index, axesMoved));
+			trailInvalidations[index] = null;
+		}
+	}
+
+	function flagsFor(index:Int, axesMoved:Bool):Invalidation {
+		final pending = trailInvalidations[index];
+		final flags = pending != null ? pending.copy() : new Invalidation();
+		flags.mark(InvalidationFlag.Layout);
+		if (axesMoved) {
+			flags.mark(InvalidationFlag.Axes);
+		}
+		return flags;
 	}
 
 	static function drawFrame(renderer:Renderer, plotRect:PlotRect, width:Float, height:Float):Void {

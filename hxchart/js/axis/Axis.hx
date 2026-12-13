@@ -33,7 +33,9 @@ class AxisLayout {
 	public var x(default, null):Float = 0;
 	public var y(default, null):Float = 0;
 
-	final calc:AxisCalc;
+	/** Core axis calculation shared with the trail renderers: ticks and layout in 0..100 units. */
+	public final axisCalc:AxisCalc;
+
 	final space:CoordinateSystem;
 
 	public function new(pairKey:String, infos:Array<AxisInfo>) {
@@ -42,7 +44,7 @@ class AxisLayout {
 		space = new CoordinateSystem();
 		space.start = new Point(LAYOUT_MIN, LAYOUT_MIN);
 		space.end = new Point(LAYOUT_MAX, LAYOUT_MAX);
-		calc = new AxisCalc(infos, space);
+		axisCalc = new AxisCalc(infos, space);
 	}
 
 	/** Sets the chart area in CSS pixels the layout converts against and its top-left corner. */
@@ -55,24 +57,24 @@ class AxisLayout {
 
 	/** Recomputes the pair's axis start points, tick spans and ticks for the current domains. */
 	public function refresh():Void {
-		calc.positionStartPoint();
-		calc.setTicks(false);
+		axisCalc.positionStartPoint();
+		axisCalc.setTicks(false);
 	}
 
 	/** Ticks of one info, in the order the core calculation produced them. */
 	public function ticksOf(info:AxisInfo):Array<Tick> {
 		final index = infos.indexOf(info);
-		return index < 0 ? [] : calc.ticksPerInfo[index];
+		return index < 0 ? [] : axisCalc.ticksPerInfo[index];
 	}
 
 	/** The plot axis with the given rotation, skipping right-edge value axes. */
 	public function plotAxis(rotation:Int):Null<AxisInfo> {
-		return calc.plotAxisOf(rotation);
+		return axisCalc.plotAxisOf(rotation);
 	}
 
 	/** Zero point of the pair in layout units, or null before the first refresh. */
 	public function zeroPoint():Null<Point> {
-		return calc.zeroPoint;
+		return axisCalc.zeroPoint;
 	}
 
 	/** Converts a layout point (0..100, y up) to chart pixels (y down). */
@@ -169,19 +171,49 @@ class Axis {
 	}
 
 	/**
-	 * Draws gridlines, the axis line, tick marks, labels and titles into the active layer.
-	 * Gridlines span exactly `plot`; labels are skipped when they would collide.
+	 * Draws the axis line, tick marks, labels and titles into the active layer. Gridlines are
+	 * drawn separately with `drawGridlines`, below the trails; labels are skipped when they would
+	 * collide.
 	 */
-	public function draw(renderer:Renderer, plot:PlotRect):Void {
+	public function draw(renderer:Renderer):Void {
 		final current = layout;
 		if (current == null) {
 			return;
 		}
-		drawGridlines(renderer, current, plot);
 		drawAxisLine(renderer, current);
 		drawTickMarks(renderer, current);
 		drawLabels(renderer, current);
 		drawTitles(renderer, current);
+	}
+
+	/** Draws this axis' gridlines into the active layer; the chart draws them below the trails. */
+	public function drawGridlines(renderer:Renderer, plot:PlotRect):Void {
+		final current = layout;
+		if (current == null) {
+			return;
+		}
+		if (info.gridlines == false || info.isValueAxis() || !AxisTools.isStandardOrientation(info)) {
+			return;
+		}
+		if (plot.width <= 0 || plot.height <= 0) {
+			return;
+		}
+		renderer.beginPath();
+		var hasLine = false;
+		for (tick in ticks) {
+			if (tick.hidden || tick.isSub) {
+				continue;
+			}
+			final center = screenOf(current, tick.middlePos);
+			if (center == null) {
+				continue;
+			}
+			addGridline(renderer, info.rotation, center, plot);
+			hasLine = true;
+		}
+		if (hasLine) {
+			renderer.stroke(AXIS_LINE_WIDTH, ChartTheme.gridColor, FULL_ALPHA);
+		}
 	}
 
 	function maxLabelExtent(renderer:Renderer):Float {
@@ -209,31 +241,6 @@ class Axis {
 			extent += gap + renderer.measureText(subTitle.text, AxisTools.SUB_TITLE_FONT_SIZE).height;
 		}
 		return extent;
-	}
-
-	function drawGridlines(renderer:Renderer, current:AxisLayout, plot:PlotRect):Void {
-		if (info.gridlines == false || info.isValueAxis() || !AxisTools.isStandardOrientation(info)) {
-			return;
-		}
-		if (plot.width <= 0 || plot.height <= 0) {
-			return;
-		}
-		renderer.beginPath();
-		var hasLine = false;
-		for (tick in ticks) {
-			if (tick.hidden || tick.isSub) {
-				continue;
-			}
-			final center = screenOf(current, tick.middlePos);
-			if (center == null) {
-				continue;
-			}
-			addGridline(renderer, info.rotation, center, plot);
-			hasLine = true;
-		}
-		if (hasLine) {
-			renderer.stroke(AXIS_LINE_WIDTH, ChartTheme.gridColor, FULL_ALPHA);
-		}
 	}
 
 	static function addGridline(renderer:Renderer, rotation:Int, center:Point, plot:PlotRect):Void {

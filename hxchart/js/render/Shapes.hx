@@ -52,6 +52,16 @@ class Shapes {
 		circle(renderer, cx, cy, radius, color, alpha);
 	}
 
+	/**
+	 * Strokes a circle of `thickness` CSS pixels centered at (`cx`, `cy`), for point borders and
+	 * hover rings.
+	 */
+	public static function pointOutline(renderer:Renderer, cx:Float, cy:Float, radius:Float, thickness:Float, color:Int, alpha:Float):Void {
+		renderer.beginPath();
+		renderer.arc(cx, cy, radius, 0, FULL_TURN);
+		renderer.stroke(thickness, color, alpha);
+	}
+
 	public static function polygon(renderer:Renderer, points:Array<Point>, color:Int, alpha:Float):Void {
 		renderer.beginPath();
 		addPointsToPath(renderer, points);

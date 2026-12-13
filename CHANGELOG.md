@@ -38,6 +38,15 @@
   reserves the title and legend space before the plot rect is computed, and `AxisLayout` converts
   through the resulting origin so the axis overlay follows the shrunken plot.
 - Add the minimal `ResizeObserver` extern in `hxchart-js/hxchart/js/utils/ResizeObserver.hx`.
+- Add the trail renderers: the `TrailRenderer` interface behind `Chart.trails`, the group-hiding
+  lookup, and `Scatter`, which draws `scatter` points and `line` polylines over the core
+  `hxchart.core.trails.Scatter` calculation with the resolved per-point size/alpha/color, point
+  borders, hidden-group skipping, a hover layer and the reference's 5 px line pick.
+- Add `Chart.trails` and `Chart.trailInvalidations`: the chart builds one renderer per normalized
+  trail from a factory, refreshes each with its own invalidation, and draws the frame, gridlines and
+  trails into the data layer, with the axis lines and labels in the overlay above them.
+- Add `Shapes.pointOutline`, `utils/PolylineClip` (segment-level clipping of screen-space
+  polylines against the plot rect) and the demo slots for styled scatter groups and a line trail.
 
 ### Patch changes
 
