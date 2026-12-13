@@ -28,9 +28,15 @@
   port of the haxeui coordinate conversion.
 - Add `Renderer.textRotated` and its `SvgRenderer` implementation (`rotate(...)` on the text
   element), so axis titles can follow a vertical axis.
-- Demo: five SVG specs cover linear axes with rotated titles, a categorical x axis, a date x
-  axis, a gutter widened by long numeric labels and zero-crossing axes; Canvas and WebGL keep
-  their placeholders.
+- Add the legend and layout decorations: `Legend` builds its nodes from `LegendInfo` and the
+  normalized group registry (palette symbols, explicit node data, `nodeStyle`, `nodeFontSize`),
+  measures its panel for the `left`/`right`/`top`/`bottom`/`Point` positions, draws the panel and
+  nodes into `Layer.layout`, dims hidden groups with `ChartTheme.dimmedColor`, and exposes `hit`.
+- Add the chart title and subtitle from `LayoutSpec.title`/`subTitle`: measured at
+  `TextStyle.TITLE_SIZE`/`SUBTITLE_SIZE` and drawn top-center above the plot.
+- Add `Chart.legend`, `Chart.rebuildLegend()` and `Chart.hiddenGroups`; the measure step now
+  reserves the title and legend space before the plot rect is computed, and `AxisLayout` converts
+  through the resulting origin so the axis overlay follows the shrunken plot.
 - Add the minimal `ResizeObserver` extern in `hxchart-js/hxchart/js/utils/ResizeObserver.hx`.
 
 ### Patch changes

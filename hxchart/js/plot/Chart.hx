@@ -2,9 +2,12 @@ package hxchart.js.plot;
 
 import hxchart.core.axis.AxisInfo;
 import hxchart.core.coordinates.CoordinateSystem;
+import hxchart.core.legend.LegendPosition;
 import hxchart.core.spec.ChartSpec;
+import hxchart.core.spec.LayoutSpec;
 import hxchart.core.spec.NormalizedChart;
 import hxchart.core.spec.SpecTools;
+import hxchart.core.styling.ChartTheme;
 import hxchart.core.tickinfo.DateTickInfo;
 import hxchart.core.tickinfo.NumericTickInfo;
 import hxchart.core.tickinfo.TickInfo;
@@ -14,11 +17,15 @@ import hxchart.js.axis.Axis;
 import hxchart.js.axis.Axis.AxisLayout;
 import hxchart.js.axis.AxisTools;
 import hxchart.js.colors.ColorPalettes;
+import hxchart.js.legend.Legend;
 import hxchart.js.render.Layer;
 import hxchart.js.render.Renderer;
 import hxchart.js.render.RendererKind;
 import hxchart.js.render.Shapes;
 import hxchart.js.render.SvgRenderer;
+import hxchart.js.render.TextStyle;
+import hxchart.js.render.TextStyle.TextAlign;
+import hxchart.js.render.TextStyle.TextBaseline;
 import hxchart.js.utils.ResizeObserver;
 import js.html.Element;
 
@@ -29,6 +36,11 @@ private typedef PlotSpan = {
 	yStart:Point,
 	xLength:Float,
 	yLength:Float
+};
+
+private typedef LayoutFrame = {
+	area:PlotRect,
+	legendPanel:Null<PlotRect>
 };
 
 /**
@@ -54,12 +66,20 @@ class Chart<Tx, Ty> {
 	static final MINIMUM_AXIS_CHART_SIZE:Float = 40;
 	static final MAX_PERCENT:Float = 100;
 	static final MINIMUM_EXTENT:Float = 0;
+	static final LEGEND_MARGIN:Float = 10;
+	static final TITLE_TOP_MARGIN:Float = 8;
+	static final TITLE_BOTTOM_GAP:Float = 8;
+	static final TITLE_GAP:Float = 2;
 
 	public var spec:Null<ChartSpec<Tx, Ty>>;
 	public var plotRect:PlotRect;
 	public var container:Element;
 	public var axes:Map<String, Axis> = new Map();
 	public var coreCoordinateSystem:CoordinateSystem;
+	public var legend:Null<Legend>;
+
+	/** Group names toggled off through the legend; every draw reads it so a redraw dims the node. */
+	public var hiddenGroups:Map<String, Bool> = new Map();
 
 	var renderer:Null<Renderer>;
 	var normalized:Null<NormalizedChart<Tx, Ty>>;
@@ -77,6 +97,7 @@ class Chart<Tx, Ty> {
 		this.plotRect = {x: 0, y: 0, width: 0, height: 0};
 		this.coreCoordinateSystem = new CoordinateSystem();
 		this.normalized = normalizeSpec(spec);
+		this.rebuildLegend();
 		container.innerHTML = "";
 		final createdRenderer = createRenderer(renderer);
 		this.renderer = createdRenderer;
@@ -126,6 +147,22 @@ class Chart<Tx, Ty> {
 			renderer = null;
 		}
 		container = null;
+	}
+
+	/**
+	 * Rebuilds the legend from the normalized group registry and palette. A missing or disabled
+	 * layout legend clears it, so later draws reserve no space.
+	 */
+	@:keep
+	public function rebuildLegend():Void {
+		final currentNormalized = normalized;
+		final layout = currentNormalized != null ? currentNormalized.layout : null;
+		final info = layout != null ? layout.legend : null;
+		if (currentNormalized == null || info == null || !info.useLegend) {
+			legend = null;
+			return;
+		}
+		legend = new Legend(info, currentNormalized.groupNames, currentNormalized.palette);
 	}
 
 	function normalizeSpec(spec:ChartSpec<Tx, Ty>):Null<NormalizedChart<Tx, Ty>> {
@@ -263,29 +300,151 @@ class Chart<Tx, Ty> {
 	}
 
 	function repaint(renderer:Renderer, width:Float, height:Float):Void {
-		refreshLayouts(width, height);
-		if (growGutters(renderer, width, height)) {
-			refreshLayouts(width, height);
+		final frame = measureLayout(renderer, width, height);
+		refreshLayouts(frame.area);
+		if (growGutters(renderer)) {
+			refreshLayouts(frame.area);
 		}
 		final layout = primaryLayout;
 		if (layout != null) {
-			plotRect = plotRectOf(layout, width, height);
+			plotRect = plotRectOf(layout);
 			coreCoordinateSystem = coreSpanOf(layout);
 		} else {
-			plotRect = {x: 0, y: 0, width: width, height: height};
+			plotRect = frame.area;
 			coreCoordinateSystem = new CoordinateSystem();
 		}
 		renderer.beginLayer(Layer.data);
 		drawFrame(renderer, plotRect, width, height);
 		renderer.endLayer();
 		drawAxisOverlay(renderer);
-		clearLayer(renderer, Layer.layout);
+		drawLayoutDecorations(renderer, width, frame);
 		clearLayer(renderer, Layer.hover);
 	}
 
-	function refreshLayouts(width:Float, height:Float):Void {
+	function measureLayout(renderer:Renderer, width:Float, height:Float):LayoutFrame {
+		final titleHeight = measureChartTitleHeight(renderer);
+		final area:PlotRect = {x: 0, y: titleHeight, width: width, height: Math.max(0, height - titleHeight)};
+		final currentLegend = legend;
+		if (currentLegend == null) {
+			return {area: area, legendPanel: null};
+		}
+		currentLegend.setMaxWidth(Math.max(0, width - 2 * LEGEND_MARGIN));
+		final size = currentLegend.measure(renderer);
+		final panel = placeLegend(currentLegend.position, size, width, titleHeight, height);
+		return {area: reserveLegend(area, panel, currentLegend.position), legendPanel: panel};
+	}
+
+	static function placeLegend(position:LegendPosition, size:{width:Float, height:Float}, width:Float, titleHeight:Float,
+			height:Float):PlotRect {
+		final centeredX = Math.max(LEGEND_MARGIN, (width - size.width) / 2);
+		final centeredY = titleHeight + Math.max(0, (height - titleHeight - size.height) / 2);
+		return switch position {
+			case left: {x: LEGEND_MARGIN, y: centeredY, width: size.width, height: size.height};
+			case right: {x: width - LEGEND_MARGIN - size.width, y: centeredY, width: size.width, height: size.height};
+			case top: {x: centeredX, y: titleHeight + LEGEND_MARGIN, width: size.width, height: size.height};
+			case bottom: {x: centeredX, y: height - LEGEND_MARGIN - size.height, width: size.width, height: size.height};
+			case Point(x, y, _): {x: x, y: y, width: size.width, height: size.height};
+		}
+	}
+
+	static function reserveLegend(area:PlotRect, panel:PlotRect, position:LegendPosition):PlotRect {
+		return switch position {
+			case left: {
+				final x = panel.x + panel.width + LEGEND_MARGIN;
+				{x: x, y: area.y, width: Math.max(0, area.x + area.width - x), height: area.height};
+			}
+			case right:
+				{x: area.x, y: area.y, width: Math.max(0, panel.x - LEGEND_MARGIN - area.x), height: area.height};
+			case top: {
+				final y = panel.y + panel.height + LEGEND_MARGIN;
+				{x: area.x, y: y, width: area.width, height: Math.max(0, area.y + area.height - y)};
+			}
+			case bottom:
+				{x: area.x, y: area.y, width: area.width, height: Math.max(0, area.height - panel.height - 2 * LEGEND_MARGIN)};
+			case Point(_, _, _):
+				area;
+		}
+	}
+
+	function measureChartTitleHeight(renderer:Renderer):Float {
+		final title = chartTitle();
+		final subTitle = chartSubTitle();
+		final hasTitle = hasText(title);
+		final hasSubTitle = hasText(subTitle);
+		if (!hasTitle && !hasSubTitle) {
+			return 0;
+		}
+		var height = TITLE_TOP_MARGIN;
+		if (hasTitle) {
+			height += renderer.measureText(title, TextStyle.TITLE_SIZE).height;
+		}
+		if (hasTitle && hasSubTitle) {
+			height += TITLE_GAP;
+		}
+		if (hasSubTitle) {
+			height += renderer.measureText(subTitle, TextStyle.SUBTITLE_SIZE).height;
+		}
+		return height + TITLE_BOTTOM_GAP;
+	}
+
+	function currentLayout():Null<LayoutSpec> {
+		final currentSpec = spec;
+		return currentSpec != null ? currentSpec.layout : null;
+	}
+
+	function chartTitle():Null<String> {
+		final layout = currentLayout();
+		final title = layout != null ? layout.title : null;
+		return title != null ? title.text : null;
+	}
+
+	function chartSubTitle():Null<String> {
+		final layout = currentLayout();
+		final subTitle = layout != null ? layout.subTitle : null;
+		return subTitle != null ? subTitle.text : null;
+	}
+
+	function drawLayoutDecorations(renderer:Renderer, width:Float, frame:LayoutFrame):Void {
+		renderer.beginLayer(Layer.layout);
+		drawChartTitle(renderer, width);
+		final currentLegend = legend;
+		final panel = frame.legendPanel;
+		if (currentLegend != null && panel != null) {
+			currentLegend.hiddenGroups = hiddenGroups;
+			currentLegend.draw(renderer, panel);
+		}
+		renderer.endLayer();
+	}
+
+	function drawChartTitle(renderer:Renderer, width:Float):Void {
+		final title = chartTitle();
+		final subTitle = chartSubTitle();
+		final hasTitle = hasText(title);
+		final hasSubTitle = hasText(subTitle);
+		if (!hasTitle && !hasSubTitle) {
+			return;
+		}
+		final centerX = width / 2;
+		var y = TITLE_TOP_MARGIN;
+		if (hasTitle) {
+			renderer.text(centerX, y, title, TextStyle.TITLE_SIZE, ChartTheme.textColor, TextAlign.middle, TextBaseline.top);
+			y += renderer.measureText(title, TextStyle.TITLE_SIZE).height;
+			if (hasSubTitle) {
+				y += TITLE_GAP;
+			}
+		}
+		if (hasSubTitle) {
+			renderer.text(centerX, y, subTitle, TextStyle.SUBTITLE_SIZE, ChartTheme.textColor, TextAlign.middle, TextBaseline.top);
+		}
+	}
+
+	static function hasText(value:Null<String>):Bool {
+		return value != null && value.length > 0;
+	}
+
+	function refreshLayouts(area:PlotRect):Void {
 		for (pairKey => layout in axisLayouts) {
-			layout.setSize(width, height);
+			layout.setSize(area.width, area.height, area.x, area.y);
 			layout.refresh();
 		}
 		for (axis in axisOrder) {
@@ -293,8 +452,9 @@ class Chart<Tx, Ty> {
 		}
 	}
 
-	function growGutters(renderer:Renderer, width:Float, height:Float):Bool {
-		if (width < MINIMUM_AXIS_CHART_SIZE || height < MINIMUM_AXIS_CHART_SIZE) {
+	function growGutters(renderer:Renderer):Bool {
+		final reference = primaryLayout;
+		if (reference == null || reference.width < MINIMUM_AXIS_CHART_SIZE || reference.height < MINIMUM_AXIS_CHART_SIZE) {
 			return false;
 		}
 		var changed = false;
@@ -305,24 +465,24 @@ class Chart<Tx, Ty> {
 			}
 			final measured = axis.measure(renderer);
 			if (axis.info.isValueAxis()) {
-				changed = growEndMargin(layout, measured.endThickness, width) || changed;
+				changed = growEndMargin(layout, measured.endThickness) || changed;
 				continue;
 			}
 			if (axis.info.rotation != 0 && axis.info.rotation != 90) {
 				continue;
 			}
-			final dimension = axis.info.rotation == 0 ? height : width;
-			changed = growNearMargin(layout, axis.info.rotation, measured.thickness, dimension) || changed;
+			changed = growNearMargin(layout, axis.info.rotation, measured.thickness) || changed;
 		}
 		return changed;
 	}
 
-	static function growNearMargin(layout:AxisLayout, rotation:Int, neededPixels:Float, dimension:Float):Bool {
+	static function growNearMargin(layout:AxisLayout, rotation:Int, neededPixels:Float):Bool {
 		final perpendicular = layout.plotAxis(rotation == 0 ? 90 : 0);
 		final zero = layout.zeroPoint();
 		if (perpendicular == null || zero == null) {
 			return false;
 		}
+		final dimension = rotation == 0 ? layout.height : layout.width;
 		final neededCore = marginFor(neededPixels, dimension);
 		final zeroOffset = rotation == 0 ? zero.y : zero.x;
 		if (zeroOffset >= neededCore - MARGIN_TOLERANCE || perpendicular.tickMargin >= neededCore) {
@@ -332,12 +492,12 @@ class Chart<Tx, Ty> {
 		return true;
 	}
 
-	static function growEndMargin(layout:AxisLayout, neededPixels:Float, width:Float):Bool {
+	static function growEndMargin(layout:AxisLayout, neededPixels:Float):Bool {
 		final horizontal = layout.plotAxis(0);
 		if (horizontal == null) {
 			return false;
 		}
-		final neededCore = marginFor(neededPixels, width);
+		final neededCore = marginFor(neededPixels, layout.width);
 		final endMargin = horizontal.endMargin;
 		final current = endMargin != null ? endMargin : horizontal.tickMargin;
 		if (neededCore <= current + MARGIN_TOLERANCE) {
@@ -354,15 +514,15 @@ class Chart<Tx, Ty> {
 		return Math.min(neededPixels / dimension * MAX_PERCENT, AxisTools.MAX_TICK_MARGIN);
 	}
 
-	static function plotRectOf(layout:AxisLayout, width:Float, height:Float):PlotRect {
+	static function plotRectOf(layout:AxisLayout):PlotRect {
 		final span = plotSpanOf(layout);
 		if (span == null) {
-			return {x: 0, y: 0, width: width, height: height};
+			return {x: layout.x, y: layout.y, width: layout.width, height: layout.height};
 		}
-		final left = width * (span.xStart.x + span.xInfo.tickMargin) / MAX_PERCENT;
-		final right = width * (span.xStart.x + span.xLength - span.xInfo.farTickMargin()) / MAX_PERCENT;
-		final top = height - height * (span.yStart.y + span.yLength - span.yInfo.farTickMargin()) / MAX_PERCENT;
-		final bottom = height - height * (span.yStart.y + span.yInfo.tickMargin) / MAX_PERCENT;
+		final left = layout.x + layout.width * (span.xStart.x + span.xInfo.tickMargin) / MAX_PERCENT;
+		final right = layout.x + layout.width * (span.xStart.x + span.xLength - span.xInfo.farTickMargin()) / MAX_PERCENT;
+		final top = layout.y + layout.height - layout.height * (span.yStart.y + span.yLength - span.yInfo.farTickMargin()) / MAX_PERCENT;
+		final bottom = layout.y + layout.height - layout.height * (span.yStart.y + span.yInfo.tickMargin) / MAX_PERCENT;
 		return {
 			x: left,
 			y: top,

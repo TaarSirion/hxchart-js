@@ -30,6 +30,8 @@ class AxisLayout {
 	public final infos:Array<AxisInfo>;
 	public var width(default, null):Float = 0;
 	public var height(default, null):Float = 0;
+	public var x(default, null):Float = 0;
+	public var y(default, null):Float = 0;
 
 	final calc:AxisCalc;
 	final space:CoordinateSystem;
@@ -43,10 +45,12 @@ class AxisLayout {
 		calc = new AxisCalc(infos, space);
 	}
 
-	/** Sets the chart size in CSS pixels the layout converts against. */
-	public function setSize(width:Float, height:Float):Void {
+	/** Sets the chart area in CSS pixels the layout converts against and its top-left corner. */
+	public function setSize(width:Float, height:Float, x:Float = 0, y:Float = 0):Void {
 		this.width = width;
 		this.height = height;
+		this.x = x;
+		this.y = y;
 	}
 
 	/** Recomputes the pair's axis start points, tick spans and ticks for the current domains. */
@@ -75,7 +79,7 @@ class AxisLayout {
 	public function toScreen(point:Point):Point {
 		final scaleX = width / (space.end.x - space.start.x);
 		final scaleY = height / (space.end.y - space.start.y);
-		return new Point(scaleX * (point.x - space.start.x), height - scaleY * (point.y - space.start.y));
+		return new Point(x + scaleX * (point.x - space.start.x), y + height - scaleY * (point.y - space.start.y));
 	}
 }
 
@@ -357,7 +361,7 @@ class Axis {
 		final start = screenOf(current, info.start);
 		final end = screenOf(current, info.end);
 		if (start == null || end == null) {
-			return new Point(current.width / 2, current.height / 2);
+			return new Point(current.x + current.width / 2, current.y + current.height / 2);
 		}
 		final middleX = (start.x + end.x) / 2;
 		final middleY = (start.y + end.y) / 2;
@@ -372,8 +376,9 @@ class Axis {
 		final isQuarterTurn = Math.abs(rotation % HALF_TURN) == QUARTER_TURN;
 		final visualWidth = isQuarterTurn ? measured.height : measured.width;
 		final visualHeight = isQuarterTurn ? measured.width : measured.height;
-		return new Point(clamp(center.x, visualWidth / 2 + EDGE_PADDING, current.width - visualWidth / 2 - EDGE_PADDING),
-			clamp(center.y, visualHeight / 2 + EDGE_PADDING, current.height - visualHeight / 2 - EDGE_PADDING));
+		return new Point(clamp(center.x, current.x + visualWidth / 2 + EDGE_PADDING,
+			current.x + current.width - visualWidth / 2 - EDGE_PADDING), clamp(center.y, current.y + visualHeight / 2 + EDGE_PADDING,
+			current.y + current.height - visualHeight / 2 - EDGE_PADDING));
 	}
 
 	static function titleOffset(measured:{width:Float, height:Float}, previous:Null<LabelBox>):Float {
