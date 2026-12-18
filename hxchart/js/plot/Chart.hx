@@ -35,6 +35,7 @@ import hxchart.js.render.SvgRenderer;
 import hxchart.js.render.TextStyle;
 import hxchart.js.render.TextStyle.TextAlign;
 import hxchart.js.render.TextStyle.TextBaseline;
+import hxchart.js.render.WebglRenderer;
 import hxchart.js.trails.Bar;
 import hxchart.js.trails.Geo;
 import hxchart.js.trails.Pie;
@@ -679,7 +680,7 @@ class Chart<Tx, Ty> {
 		return switch (resolvedKind) {
 			case svg: new SvgRenderer();
 			case canvas: new CanvasRenderer();
-			case webgl: throw 'renderer not implemented yet: $resolvedKind';
+			case webgl: new WebglRenderer();
 		}
 	}
 
