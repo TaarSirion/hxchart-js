@@ -26,6 +26,7 @@ import hxchart.js.axis.AxisTools;
 import hxchart.js.colors.ColorPalettes;
 import hxchart.js.interaction.InteractionManager;
 import hxchart.js.legend.Legend;
+import hxchart.js.render.CanvasRenderer;
 import hxchart.js.render.Layer;
 import hxchart.js.render.Renderer;
 import hxchart.js.render.RendererKind;
@@ -677,7 +678,8 @@ class Chart<Tx, Ty> {
 		final resolvedKind = kind != null ? kind : RendererKind.defaultKind();
 		return switch (resolvedKind) {
 			case svg: new SvgRenderer();
-			case canvas | webgl: throw 'renderer not implemented yet: $resolvedKind';
+			case canvas: new CanvasRenderer();
+			case webgl: throw 'renderer not implemented yet: $resolvedKind';
 		}
 	}
 
