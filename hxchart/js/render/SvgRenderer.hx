@@ -75,6 +75,7 @@ class SvgRenderer implements Renderer {
 		element.setAttribute("d", path.data());
 		element.setAttribute("fill", Colors.css(color));
 		element.setAttribute("fill-opacity", Std.string(alpha));
+		element.setAttribute("stroke", "none");
 	}
 
 	public function stroke(width:Float, color:Int, alpha:Float):Void {
@@ -304,7 +305,13 @@ private class LayerPool {
 		if (used < elements.length) {
 			final existing = elements[used];
 			used++;
-			return existing;
+			if (existing.localName == elementName) {
+				return existing;
+			}
+			final replacement = SvgDom.createElement(elementName);
+			group.replaceChild(replacement, existing);
+			elements[used - 1] = replacement;
+			return replacement;
 		}
 		final created = SvgDom.createElement(elementName);
 		elements.push(created);

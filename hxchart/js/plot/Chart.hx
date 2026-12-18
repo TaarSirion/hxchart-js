@@ -12,6 +12,7 @@ import hxchart.core.spec.NormalizedChart;
 import hxchart.core.spec.SpecTools;
 import hxchart.core.styling.ChartTheme;
 import hxchart.core.tickinfo.DateTickInfo;
+import hxchart.core.tickinfo.DomainEvent;
 import hxchart.core.tickinfo.NumericTickInfo;
 import hxchart.core.tickinfo.TickInfo;
 import hxchart.core.trails.TrailInfo;
@@ -80,6 +81,7 @@ class Chart<Tx, Ty> {
 	static final TITLE_TOP_MARGIN:Float = 8;
 	static final TITLE_BOTTOM_GAP:Float = 8;
 	static final TITLE_GAP:Float = 2;
+	static final ORIGINAL_DOMAIN_EPSILON:Float = 1e-9;
 
 	public var spec:Null<ChartSpec<Tx, Ty>>;
 	public var plotRect:PlotRect;
@@ -99,6 +101,9 @@ class Chart<Tx, Ty> {
 
 	/** Group names toggled off through the legend; every draw reads it so a redraw dims the node. */
 	public var hiddenGroups:Map<String, Bool> = new Map();
+
+	/** Axis id to the zoom/pan domain; axes absent here keep their original domain. */
+	public var zoomDomains:Map<String, {min:Float, max:Float}> = new Map();
 
 	var renderer:Null<Renderer>;
 	var normalized:Null<NormalizedChart<Tx, Ty>>;
@@ -306,6 +311,98 @@ class Chart<Tx, Ty> {
 				continue;
 			}
 			trace('hxchart-js axis "${axis.info.id}" original domain: ${domain.min} .. ${domain.max}');
+		}
+	}
+
+	/** The normalized domain of an axis; zoom-out is bounded by this span and pan is clamped to it. */
+	@:keep
+	public function originalDomainOf(axisId:String):Null<{min:Float, max:Float}> {
+		return domainOf(originalTickInfos.get(axisId));
+	}
+
+	/**
+	 * Sets one axis' domain and re-renders. A domain within a relative 1e-9 of the original span restores
+	 * the original ticks and drops the zoom entry; the grown gutter is kept. A domain equal to the current
+	 * one is a no-op.
+	 */
+	@:keep
+	public function setZoomDomain(axisId:String, min:Float, max:Float, ?event:DomainEvent = DomainEvent.ZoomDomain):Void {
+		final axis = axes.get(axisId);
+		if (axis == null) {
+			return;
+		}
+		final original = originalDomainOf(axisId);
+		if (original != null && isAtOriginalDomain(min, max, original)) {
+			if (!zoomDomains.exists(axisId)) {
+				return;
+			}
+			zoomDomains.remove(axisId);
+			restoreOriginalTickInfo(axisId);
+			markTrailsForAxes();
+			resize();
+			return;
+		}
+		final current = domainOf(axis.info.tickInfo);
+		if (current != null && current.min == min && current.max == max) {
+			return;
+		}
+		zoomDomains.set(axisId, {min: min, max: max});
+		axis.setDomain(min, max, event);
+		markTrailsForAxes();
+		resize();
+	}
+
+	/** Restores every axis' original ticks and margins, clears zoom, and re-renders when anything changed. */
+	@:keep
+	public function resetZoom():Void {
+		var changed = false;
+		for (axis in axisOrder) {
+			final info = axis.info;
+			final original = originalTickInfos.get(info.id);
+			final originalMargin = originalTickMargins.get(info.id);
+			if (original != null && info.tickInfo != original) {
+				changed = true;
+			}
+			if (originalMargin != null && info.tickMargin != originalMargin) {
+				changed = true;
+			}
+			if (original != null) {
+				info.tickInfo = original;
+			}
+			if (originalMargin != null) {
+				info.tickMargin = originalMargin;
+			}
+		}
+		final hadZoom = zoomDomains.keys().hasNext();
+		zoomDomains.clear();
+		if (hadZoom || changed) {
+			markTrailsForAxes();
+			resize();
+		}
+	}
+
+	function restoreOriginalTickInfo(axisId:String):Void {
+		final axis = axes.get(axisId);
+		if (axis == null) {
+			return;
+		}
+		final original = originalTickInfos.get(axisId);
+		if (original != null) {
+			axis.info.tickInfo = original;
+		}
+	}
+
+	static function isAtOriginalDomain(min:Float, max:Float, original:{min:Float, max:Float}):Bool {
+		final tolerance = (original.max - original.min) * ORIGINAL_DOMAIN_EPSILON;
+		return Math.abs(min - original.min) <= tolerance && Math.abs(max - original.max) <= tolerance;
+	}
+
+	function markTrailsForAxes():Void {
+		for (index in 0...trailInvalidations.length) {
+			final pending = trailInvalidations[index];
+			final flags = pending != null ? pending : new Invalidation();
+			flags.mark(InvalidationFlag.Axes);
+			trailInvalidations[index] = flags;
 		}
 	}
 

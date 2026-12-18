@@ -71,9 +71,22 @@
   hover highlights and dispatches the events. Add the `Tooltip`, an absolutely positioned DOM
   panel themed from `ChartTheme` that follows the pointer, flips and clamps at the container edge,
   renders the default x/y/group content and accepts the `onHover`/`customHoverRender` node hooks.
+- Add wheel zoom, drag pan and double-click reset: `Chart` keeps per-axis zoom domains, clamps
+  zoom and pan to the original span with overshoot and a minimum span, restores the original ticks
+  and margins on `resetZoom()`, and re-renders through the sticky gutter and trail invalidation
+  pipeline. `InteractionManager` zooms around the wheel pointer with a non-passive listener, pans
+  at the cursor rate, suppresses the click after a drag, clears and re-picks hover after each
+  domain change, and resets on double-click. The demo scatter, line, bar, vote-bar, scatter-style
+  and long-label slots enable both-axis zoom, the date slot zooms only x, and pie/geo ignore zoom.
 
 ### Patch changes
 
+- Fix zoom redraws: SVG layer pools now replace a pooled element when the requested primitive type
+  changes and clear the opposite fill/stroke, so a tick-count change no longer leaves old labels or
+  axis lines behind. Zooming back to the original domain keeps the grown tick margin; only
+  `resetZoom()` restores the original margins. Bar geometry clips to the value axis tick span and
+  vote-bar tracks and bars clip to the current domain, so bars no longer start at the first tick or
+  extend past the track.
 - Add the `RenderSmoke` node smoke (`smoke.hxml`) with a DOM-free `RecordingRenderer` that checks
   the shape primitives, CSS color formatting and the default palette.
 - Extend `RenderSmoke` with the `ConvertCoords` mapping and the `AxisTools` percent-label,

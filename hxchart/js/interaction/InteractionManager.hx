@@ -4,20 +4,37 @@ import hxchart.core.events.ChartEvent;
 import hxchart.core.events.EventBus;
 import hxchart.core.events.EventLayer.EventObject;
 import hxchart.core.interaction.PickResult;
+import hxchart.core.interaction.ZoomTools;
 import hxchart.core.spec.InteractionSpec;
 import hxchart.core.tickinfo.DateTickInfo;
+import hxchart.core.tickinfo.DomainEvent;
+import hxchart.core.tickinfo.NumericTickInfo;
 import hxchart.core.trails.TrailInfo;
 import hxchart.core.utils.Point;
 import hxchart.core.utils.Utils;
+import hxchart.js.axis.Axis;
 import hxchart.js.plot.Chart;
 import hxchart.js.trails.TrailRenderer;
 import hxchart.js.utils.ConvertCoords;
+import js.html.AddEventListenerOptions;
+import js.html.MouseEvent;
 import js.html.Node;
 import js.html.PointerEvent;
+import js.html.WheelEvent;
 
 private typedef PickHit = {
 	renderer:TrailRenderer<Dynamic, Dynamic>,
 	pick:PickResult<Dynamic, Dynamic>
+};
+
+private typedef Domain = {
+	min:Float,
+	max:Float
+};
+
+private typedef ZoomChange = {
+	axis:Axis,
+	domain:Domain
 };
 
 /**
@@ -30,28 +47,76 @@ class InteractionManager {
 	static final DEFAULT_DATE_FORMAT:String = "%Y-%m-%d";
 	static final DEFAULT_GROUP_NAME:String = "1";
 	static final INTERPOLATED_PRECISION:Int = 2;
+	static final ZOOM_STEP:Float = 1.15;
+	static final ZOOM_OVERSHOOT:Float = 0.05;
+	static final MIN_SPAN_FRACTION:Float = 0.0001;
+	static final DOUBLE_CLICK_MS:Float = 350;
+	static final DOUBLE_CLICK_DISTANCE:Float = 4;
+	static final WHEEL_ZOOM_RATE:Float = 0.0015;
+	static final WHEEL_MODE_LINE:Int = 1;
+	static final WHEEL_MODE_PAGE:Int = 2;
+	static final WHEEL_LINE_SCALE:Float = 16;
+	static final WHEEL_PAGE_SCALE:Float = 400;
+	static final PIXEL_MODE_SCALE:Float = 1;
+	static final VERTICAL_ROTATION:Int = 90;
+	static final PRIMARY_BUTTON:Int = 0;
+	static final GRAB_CURSOR:String = "grab";
+	static final GRABBING_CURSOR:String = "grabbing";
 
 	final chart:Chart<Dynamic, Dynamic>;
 	final bus:EventBus<Dynamic, Dynamic>;
 	final tooltip:Null<Tooltip>;
 	final handlePointerMove:PointerEvent->Void;
 	final handlePointerLeave:PointerEvent->Void;
-	final handleClick:PointerEvent->Void;
+	final handlePointerDown:PointerEvent->Void;
+	final handlePointerEnd:PointerEvent->Void;
+	final handleWheel:WheelEvent->Void;
+	final handleClick:MouseEvent->Void;
 
 	var currentOwner:Null<TrailRenderer<Dynamic, Dynamic>>;
 	var currentPick:Null<PickResult<Dynamic, Dynamic>>;
 	var currentContent:Null<Node>;
+	var zoomEnabled:Bool = false;
+	var zoomAxes:Null<Array<String>> = null;
+	var dragging:Bool = false;
+	var dragMoved:Bool = false;
+	var suppressClick:Bool = false;
+	var dragStartLocal:Null<Point>;
+	var dragStartDomains:Map<String, Domain> = new Map();
+	var lastMouse:Null<Point>;
+	var lastClickTime:Float = 0;
+	var lastClickLocal:Null<Point>;
 
 	public function new(chart:Chart<Dynamic, Dynamic>, bus:EventBus<Dynamic, Dynamic>, interactions:Array<InteractionSpec>) {
 		this.chart = chart;
 		this.bus = bus;
 		tooltip = interactions.contains(InteractionSpec.Tooltip) ? new Tooltip(chart.container) : null;
-		handlePointerMove = event -> updateHover(localPosition(event));
+		for (interaction in interactions) {
+			switch (interaction) {
+				case Zoom(axes):
+					zoomEnabled = true;
+					zoomAxes = axes;
+				case _:
+			}
+		}
+		handlePointerMove = event -> movePointer(localPosition(event));
 		handlePointerLeave = _ -> leaveChart();
+		handlePointerDown = onPointerDown;
+		handlePointerEnd = onPointerEnd;
+		handleWheel = onWheel;
 		handleClick = event -> clickAt(localPosition(event));
 		chart.container.addEventListener("pointermove", handlePointerMove);
 		chart.container.addEventListener("pointerleave", handlePointerLeave);
 		chart.container.addEventListener("click", handleClick);
+		if (!zoomEnabled) {
+			return;
+		}
+		chart.container.style.cursor = GRAB_CURSOR;
+		chart.container.addEventListener("pointerdown", handlePointerDown);
+		chart.container.addEventListener("pointerup", handlePointerEnd);
+		chart.container.addEventListener("pointercancel", handlePointerEnd);
+		final wheelOptions:AddEventListenerOptions = {passive: false};
+		chart.container.addEventListener("wheel", handleWheel, wheelOptions);
 	}
 
 	/** Unregisters the listeners and removes the tooltip; called by the chart on destroy. */
@@ -59,6 +124,13 @@ class InteractionManager {
 		chart.container.removeEventListener("pointermove", handlePointerMove);
 		chart.container.removeEventListener("pointerleave", handlePointerLeave);
 		chart.container.removeEventListener("click", handleClick);
+		chart.container.removeEventListener("pointerdown", handlePointerDown);
+		chart.container.removeEventListener("pointerup", handlePointerEnd);
+		chart.container.removeEventListener("pointercancel", handlePointerEnd);
+		chart.container.removeEventListener("wheel", handleWheel);
+		if (zoomEnabled) {
+			chart.container.style.cursor = "";
+		}
 		final currentTooltip = tooltip;
 		if (currentTooltip != null) {
 			currentTooltip.destroy();
@@ -68,7 +140,7 @@ class InteractionManager {
 		currentContent = null;
 	}
 
-	function updateHover(local:Point):Void {
+	function updateHover(local:Point, forceRedraw:Bool = false):Void {
 		final found = pickAt(local);
 		if (found == null) {
 			if (currentOwner != null) {
@@ -77,7 +149,7 @@ class InteractionManager {
 			}
 			return;
 		}
-		final isNew = found.renderer != currentOwner || !pickEquals(currentPick, found.pick);
+		final isNew = forceRedraw || found.renderer != currentOwner || !pickEquals(currentPick, found.pick);
 		if (isNew) {
 			applyHover(found.renderer, found.pick);
 		}
@@ -96,11 +168,29 @@ class InteractionManager {
 	}
 
 	function leaveChart():Void {
+		if (dragging) {
+			final wasDrag = dragMoved;
+			dragging = false;
+			dragMoved = false;
+			dragStartLocal = null;
+			dragStartDomains = new Map();
+			suppressClick = wasDrag;
+			chart.container.style.cursor = GRAB_CURSOR;
+		}
+		lastMouse = null;
 		clearHover();
 		bus.dispatch(ChartEvent.Leave);
 	}
 
 	function clickAt(local:Point):Void {
+		if (suppressClick) {
+			suppressClick = false;
+			return;
+		}
+		if (zoomEnabled && recordDoubleClick(local)) {
+			resetZoom();
+			return;
+		}
 		final found = pickAt(local);
 		if (found == null) {
 			return;
@@ -111,6 +201,21 @@ class InteractionManager {
 			return;
 		}
 		events.onClick(found.renderer.buildEventObject(found.pick));
+	}
+
+	function recordDoubleClick(local:Point):Bool {
+		final now = Date.now().getTime();
+		final previous = lastClickLocal;
+		final isDouble = previous != null && now - lastClickTime <= DOUBLE_CLICK_MS
+			&& Math.abs(local.x - previous.x) <= DOUBLE_CLICK_DISTANCE && Math.abs(local.y - previous.y) <= DOUBLE_CLICK_DISTANCE;
+		if (isDouble) {
+			lastClickTime = 0;
+			lastClickLocal = null;
+			return true;
+		}
+		lastClickTime = now;
+		lastClickLocal = local;
+		return false;
 	}
 
 	function applyHover(renderer:TrailRenderer<Dynamic, Dynamic>, pick:PickResult<Dynamic, Dynamic>):Void {
@@ -171,9 +276,238 @@ class InteractionManager {
 		return (span.end.x - span.start.x) / plot.width;
 	}
 
-	function localPosition(event:PointerEvent):Point {
+	function localPosition(event:MouseEvent):Point {
 		final rect = chart.container.getBoundingClientRect();
 		return new Point(event.clientX - rect.left, event.clientY - rect.top);
+	}
+
+	function movePointer(local:Point):Void {
+		lastMouse = local;
+		if (dragging) {
+			panTo(local);
+			return;
+		}
+		updateHover(local);
+	}
+
+	function onPointerDown(event:PointerEvent):Void {
+		if (event.button != PRIMARY_BUTTON) {
+			return;
+		}
+		final local = localPosition(event);
+		lastMouse = local;
+		dragging = true;
+		dragMoved = false;
+		suppressClick = false;
+		dragStartLocal = local;
+		dragStartDomains = new Map();
+		for (axis in zoomableAxes()) {
+			final domain = currentDomainOf(axis);
+			if (domain != null) {
+				dragStartDomains.set(axis.info.id, domain);
+			}
+		}
+		chart.container.style.cursor = GRABBING_CURSOR;
+	}
+
+	function onPointerEnd(_:PointerEvent):Void {
+		if (!dragging) {
+			return;
+		}
+		final wasDrag = dragMoved;
+		dragging = false;
+		dragMoved = false;
+		dragStartLocal = null;
+		dragStartDomains = new Map();
+		suppressClick = wasDrag;
+		chart.container.style.cursor = GRAB_CURSOR;
+		if (wasDrag) {
+			refreshHover();
+		}
+	}
+
+	function onWheel(event:WheelEvent):Void {
+		event.preventDefault();
+		if (dragging || !zoomEnabled) {
+			return;
+		}
+		final local = localPosition(event);
+		lastMouse = local;
+		final factor = Math.exp(event.deltaY * wheelModeScale(event.deltaMode) * WHEEL_ZOOM_RATE);
+		if (factor == 1) {
+			return;
+		}
+		zoomAround(local, factor);
+	}
+
+	static function wheelModeScale(deltaMode:Int):Float {
+		if (deltaMode == WHEEL_MODE_LINE) {
+			return WHEEL_LINE_SCALE;
+		}
+		if (deltaMode == WHEEL_MODE_PAGE) {
+			return WHEEL_PAGE_SCALE;
+		}
+		return PIXEL_MODE_SCALE;
+	}
+
+	function zoomAround(local:Point, factor:Float):Void {
+		final changes = zoomChangesFor(local, factor);
+		for (change in changes) {
+			applyDomain(change.axis, change.domain, DomainEvent.ZoomDomain);
+		}
+		if (changes.length > 0) {
+			refreshHover();
+		}
+	}
+
+	function zoomChangesFor(local:Point, factor:Float):Array<ZoomChange> {
+		final changes:Array<ZoomChange> = [];
+		for (axis in zoomableAxes()) {
+			final original = chart.originalDomainOf(axis.info.id);
+			final domain = currentDomainOf(axis);
+			if (original == null || domain == null) {
+				continue;
+			}
+			final minSpan = (original.max - original.min) * MIN_SPAN_FRACTION;
+			if (factor < 1 && domain.max - domain.min <= minSpan) {
+				continue;
+			}
+			final anchor = valueAt(axis, domain, local);
+			final zoomed = ZoomTools.newDomain(domain.min, domain.max, anchor, factor);
+			final clamped = ZoomTools.clampZoom(zoomed.min, zoomed.max, original.min, original.max, minSpan, ZOOM_OVERSHOOT);
+			if (sameDomain(domain, clamped)) {
+				continue;
+			}
+			changes.push({axis: axis, domain: clamped});
+		}
+		return changes;
+	}
+
+	function panTo(local:Point):Void {
+		final start = dragStartLocal;
+		if (start == null || (local.x == start.x && local.y == start.y)) {
+			return;
+		}
+		if (!dragMoved) {
+			dragMoved = true;
+			lastClickLocal = null;
+			lastClickTime = 0;
+			clearHover();
+		}
+		final changes = panChanges(start, local);
+		for (change in changes) {
+			applyDomain(change.axis, change.domain, DomainEvent.PanDomain);
+		}
+	}
+
+	function panChanges(start:Point, local:Point):Array<ZoomChange> {
+		final changes:Array<ZoomChange> = [];
+		final plot = chart.plotRect;
+		if (plot.width <= 0 || plot.height <= 0) {
+			return changes;
+		}
+		for (axis in zoomableAxes()) {
+			final startDomain = dragStartDomains.get(axis.info.id);
+			final original = chart.originalDomainOf(axis.info.id);
+			if (startDomain == null || original == null) {
+				continue;
+			}
+			final span = startDomain.max - startDomain.min;
+			final offset = axis.info.rotation == VERTICAL_ROTATION
+				? (local.y - start.y) * span / plot.height
+				: -(local.x - start.x) * span / plot.width;
+			final panned = ZoomTools.panDomain(startDomain.min, startDomain.max, offset);
+			final clamped = ZoomTools.clampPan(panned.min, panned.max, original.min, original.max, ZOOM_OVERSHOOT);
+			final current = currentDomainOf(axis);
+			if (current != null && sameDomain(current, clamped)) {
+				continue;
+			}
+			changes.push({axis: axis, domain: clamped});
+		}
+		return changes;
+	}
+
+	function applyDomain(axis:Axis, domain:Domain, event:DomainEvent):Void {
+		final before = currentDomainOf(axis);
+		chart.setZoomDomain(axis.info.id, domain.min, domain.max, event);
+		final after = currentDomainOf(axis);
+		if (after != null && !sameDomain(before, after)) {
+			bus.dispatch(ChartEvent.Zoom(axis.info.id, after.min, after.max));
+		}
+	}
+
+	function resetZoom():Void {
+		final axes = zoomableAxes();
+		final before:Array<Null<Domain>> = [];
+		for (axis in axes) {
+			before.push(currentDomainOf(axis));
+		}
+		chart.resetZoom();
+		for (index => axis in axes) {
+			final after = currentDomainOf(axis);
+			if (after != null && !sameDomain(before[index], after)) {
+				bus.dispatch(ChartEvent.Zoom(axis.info.id, after.min, after.max));
+			}
+		}
+		refreshHover();
+	}
+
+	function refreshHover():Void {
+		final local = lastMouse;
+		if (local == null || dragging) {
+			return;
+		}
+		updateHover(local, true);
+	}
+
+	function zoomableAxes():Array<Axis> {
+		final result:Array<Axis> = [];
+		for (axis in chart.axes) {
+			if (axis.info.type != linear && axis.info.type != date) {
+				continue;
+			}
+			if (zoomAxes != null && !zoomAxes.contains(axis.info.id)) {
+				continue;
+			}
+			result.push(axis);
+		}
+		return result;
+	}
+
+	function currentDomainOf(axis:Axis):Null<Domain> {
+		final tickInfo = axis.info.tickInfo;
+		if (Std.isOfType(tickInfo, NumericTickInfo)) {
+			final numeric = cast(tickInfo, NumericTickInfo);
+			return {min: numeric.min, max: numeric.max};
+		}
+		if (Std.isOfType(tickInfo, DateTickInfo)) {
+			final dated = cast(tickInfo, DateTickInfo);
+			if (dated.min == null || dated.max == null) {
+				return null;
+			}
+			return {min: dated.min.getTime(), max: dated.max.getTime()};
+		}
+		return null;
+	}
+
+	function valueAt(axis:Axis, domain:Domain, local:Point):Float {
+		final tickSpan = axis.info.tickSpanLength();
+		final start = axis.info.start;
+		if (tickSpan <= 0 || start == null) {
+			return domain.min;
+		}
+		final core = ConvertCoords.convertToCore(chart.coreCoordinateSystem, chart.plotRect, local);
+		final along = axis.info.rotation == VERTICAL_ROTATION
+			? core.y - (start.y + axis.info.tickMargin)
+			: core.x - (start.x + axis.info.tickMargin);
+		return domain.min + along / tickSpan * (domain.max - domain.min);
+	}
+
+	static function sameDomain(first:Null<Domain>, second:Null<Domain>):Bool {
+		if (first == null || second == null) {
+			return first == second;
+		}
+		return first.min == second.min && first.max == second.max;
 	}
 
 	function contentFor(renderer:TrailRenderer<Dynamic, Dynamic>, pick:PickResult<Dynamic, Dynamic>):Node {

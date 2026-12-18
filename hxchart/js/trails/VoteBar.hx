@@ -115,7 +115,7 @@ class VoteBar<Tx, Ty> implements TrailRenderer<Tx, Ty> {
 	}
 
 	function drawTrack(frame:TrailFrame, record:VoteBarDataRec<Tx, Ty>):Void {
-		final rect = screenRectOf(frame, record, record.coord.x - record.width, record.trackWidth);
+		final rect = screenRectOf(frame, record, record.trackStart, record.trackWidth);
 		if (rect.width <= 0 || rect.height <= 0) {
 			return;
 		}
