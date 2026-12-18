@@ -68,10 +68,10 @@ private typedef AxisPlan = {
 
 /**
  * Owns one chart's container, renderer, axis overlay and plot rect. The spec is normalized
- * once when the chart is created, which also fixes the axes and the renderer kind. `resize()`
- * re-reads the container size and repaints; a `ResizeObserver` calls it whenever the container
- * changes size. `destroy()` is idempotent and releases the renderer and the container
- * reference.
+ * when the chart is created, and `update()` re-normalizes and diffs it; the renderer kind stays
+ * fixed for the chart's lifetime. `resize()` re-reads the container size and repaints; a
+ * `ResizeObserver` calls it whenever the container changes size. `destroy()` is idempotent and
+ * releases the renderer and the container reference.
  *
  * `axes` is keyed by axis id; every axis carries the pair key it belongs to. The plot rect is
  * derived from the pair's measured tick margins, and `coreCoordinateSystem` is that same span
@@ -102,7 +102,7 @@ class Chart<Tx, Ty> {
 	public var coreCoordinateSystem:CoordinateSystem;
 	public var legend:Null<Legend>;
 
-	/** Typed interaction events (hover, leave, click); one bus per chart. */
+	/** Typed chart events (hover, leave, click, zoom, legend toggle); one bus per chart. */
 	public var eventBus:EventBus<Tx, Ty> = new EventBus<Tx, Ty>();
 
 	/** One renderer per normalized trail, in trail order. */
@@ -149,6 +149,7 @@ class Chart<Tx, Ty> {
 		this.interaction = buildInteraction();
 	}
 
+	/** Returns the spec the chart is currently rendering. Throws after the chart has been destroyed. */
 	@:keep
 	public function getSpec():ChartSpec<Tx, Ty> {
 		final currentSpec = spec;
@@ -242,6 +243,7 @@ class Chart<Tx, Ty> {
 		repaintData(renderer, lastWidth, lastHeight);
 	}
 
+	/** Re-reads the container size and repaints the chart. A zero-sized container is ignored. */
 	@:keep
 	public function resize():Void {
 		final currentRenderer = renderer;
@@ -260,6 +262,7 @@ class Chart<Tx, Ty> {
 		repaint(currentRenderer, width, height);
 	}
 
+	/** Releases the renderer, interaction listeners and resize observer. Calling it twice is safe. */
 	@:keep
 	public function destroy():Void {
 		final currentInteraction = interaction;
