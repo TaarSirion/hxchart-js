@@ -5,8 +5,9 @@ import hxchart.core.utils.Point;
 import hxchart.js.plot.PlotRect;
 
 /**
- * Converts core layout coordinates into chart pixels. `convertFromCore` maps the core span
- * onto `plot`: its low corner to the plot's bottom-left, its high corner to the top-right.
+ * Converts between core layout coordinates and chart pixels. `convertFromCore` maps the core span
+ * onto `plot`: its low corner to the plot's bottom-left, its high corner to the top-right;
+ * `convertToCore` maps a pixel back into the same core span.
  */
 class ConvertCoords {
 	public static function convertFromCore(core:CoordinateSystem, plot:PlotRect, point:Point):Point {
@@ -15,6 +16,18 @@ class ConvertCoords {
 		final x = spanX == 0 ? plot.x : plot.x + plot.width * (point.x - core.start.x) / spanX;
 		final y = spanY == 0 ? plot.y + plot.height :
 			plot.y + plot.height - plot.height * (point.y - core.start.y) / spanY;
+		return new Point(x, y);
+	}
+
+	/**
+	 * Converts a chart pixel `point` back into core coordinates, the inverse of `convertFromCore`.
+	 * A degenerate plot span returns the core low corner instead of dividing by zero.
+	 */
+	public static function convertToCore(core:CoordinateSystem, plot:PlotRect, point:Point):Point {
+		final spanX = core.end.x - core.start.x;
+		final spanY = core.end.y - core.start.y;
+		final x = plot.width == 0 ? core.start.x : core.start.x + (point.x - plot.x) / plot.width * spanX;
+		final y = plot.height == 0 ? core.start.y : core.start.y + (plot.y + plot.height - point.y) / plot.height * spanY;
 		return new Point(x, y);
 	}
 

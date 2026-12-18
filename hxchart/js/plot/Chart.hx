@@ -4,6 +4,7 @@ import hxchart.core.axis.AxisInfo;
 import hxchart.core.chart.Invalidation;
 import hxchart.core.chart.InvalidationFlag;
 import hxchart.core.coordinates.CoordinateSystem;
+import hxchart.core.events.EventBus;
 import hxchart.core.legend.LegendPosition;
 import hxchart.core.spec.ChartSpec;
 import hxchart.core.spec.LayoutSpec;
@@ -19,6 +20,7 @@ import hxchart.js.axis.Axis;
 import hxchart.js.axis.Axis.AxisLayout;
 import hxchart.js.axis.AxisTools;
 import hxchart.js.colors.ColorPalettes;
+import hxchart.js.interaction.InteractionManager;
 import hxchart.js.legend.Legend;
 import hxchart.js.render.Layer;
 import hxchart.js.render.Renderer;
@@ -86,6 +88,9 @@ class Chart<Tx, Ty> {
 	public var coreCoordinateSystem:CoordinateSystem;
 	public var legend:Null<Legend>;
 
+	/** Typed interaction events (hover, leave, click); one bus per chart. */
+	public var eventBus:EventBus<Tx, Ty> = new EventBus<Tx, Ty>();
+
 	/** One renderer per normalized trail, in trail order. */
 	public var trails:Array<TrailRenderer<Dynamic, Dynamic>> = [];
 
@@ -98,6 +103,7 @@ class Chart<Tx, Ty> {
 	var renderer:Null<Renderer>;
 	var normalized:Null<NormalizedChart<Tx, Ty>>;
 	var resizeObserver:Null<ResizeObserver>;
+	var interaction:Null<InteractionManager>;
 	var axisLayouts:Map<String, AxisLayout> = new Map();
 	var axisOrder:Array<Axis> = [];
 	var primaryLayout:Null<AxisLayout>;
@@ -121,6 +127,9 @@ class Chart<Tx, Ty> {
 		this.resizeObserver = observer;
 		observer.observe(container);
 		resize();
+		final currentNormalized = normalized;
+		final interactions = currentNormalized != null ? currentNormalized.interactions : [];
+		this.interaction = new InteractionManager(this, eventBus, interactions);
 	}
 
 	@:keep
@@ -150,6 +159,11 @@ class Chart<Tx, Ty> {
 
 	@:keep
 	public function destroy():Void {
+		final currentInteraction = interaction;
+		if (currentInteraction != null) {
+			currentInteraction.destroy();
+			interaction = null;
+		}
 		final observer = resizeObserver;
 		if (observer != null) {
 			observer.disconnect();

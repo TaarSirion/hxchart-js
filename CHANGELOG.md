@@ -65,6 +65,12 @@
   attached to their smallest containing outer ring as extra subpaths so the fill rule punches
   them, hidden-group skipping, point-in-polygon picking and a hover-layer highlight); `Chart`
   registers both and no longer needs an axis pair for them.
+- Add pointer interaction: `Chart.eventBus` with typed `Hover`, `Leave` and `Click` events, and
+  `InteractionManager`, which listens on the container, converts the pointer back into core
+  coordinates (`ConvertCoords.convertToCore`), picks across every trail topmost-first, moves the
+  hover highlights and dispatches the events. Add the `Tooltip`, an absolutely positioned DOM
+  panel themed from `ChartTheme` that follows the pointer, flips and clamps at the container edge,
+  renders the default x/y/group content and accepts the `onHover`/`customHoverRender` node hooks.
 
 ### Patch changes
 

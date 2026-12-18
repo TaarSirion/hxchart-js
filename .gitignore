@@ -4,3 +4,4 @@ node_modules/
 local/
 smoke.hxml
 smoke-svg.hxml
+js.hxml
