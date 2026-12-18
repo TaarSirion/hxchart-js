@@ -7,8 +7,10 @@ import hxchart.core.coordinates.CoordinateSystem;
 import hxchart.core.events.EventBus;
 import hxchart.core.legend.LegendPosition;
 import hxchart.core.spec.ChartSpec;
+import hxchart.core.spec.InteractionSpec;
 import hxchart.core.spec.LayoutSpec;
 import hxchart.core.spec.NormalizedChart;
+import hxchart.core.spec.SpecDiff;
 import hxchart.core.spec.SpecTools;
 import hxchart.core.styling.ChartTheme;
 import hxchart.core.tickinfo.DateTickInfo;
@@ -19,6 +21,7 @@ import hxchart.core.trails.TrailInfo;
 import hxchart.core.utils.Point;
 import hxchart.js.axis.Axis;
 import hxchart.js.axis.Axis.AxisLayout;
+import hxchart.js.axis.AxisInfoTools;
 import hxchart.js.axis.AxisTools;
 import hxchart.js.colors.ColorPalettes;
 import hxchart.js.interaction.InteractionManager;
@@ -52,6 +55,13 @@ private typedef PlotSpan = {
 private typedef LayoutFrame = {
 	area:PlotRect,
 	legendPanel:Null<PlotRect>
+};
+
+private typedef AxisPlan = {
+	newInfos:Map<String, AxisInfo>,
+	canonical:Map<String, AxisInfo>,
+	changedPairs:Map<String, Bool>,
+	hasAnyChanges:Bool
 };
 
 /**
@@ -114,6 +124,8 @@ class Chart<Tx, Ty> {
 	var primaryLayout:Null<AxisLayout>;
 	var originalTickInfos:Map<String, TickInfo> = new Map();
 	var originalTickMargins:Map<String, Float> = new Map();
+	var lastWidth:Float = 0;
+	var lastHeight:Float = 0;
 
 	@:keep
 	public function new(spec:ChartSpec<Tx, Ty>, container:Element, ?renderer:RendererKind) {
@@ -132,9 +144,7 @@ class Chart<Tx, Ty> {
 		this.resizeObserver = observer;
 		observer.observe(container);
 		resize();
-		final currentNormalized = normalized;
-		final interactions = currentNormalized != null ? currentNormalized.interactions : [];
-		this.interaction = new InteractionManager(this, eventBus, interactions);
+		this.interaction = buildInteraction();
 	}
 
 	@:keep
@@ -144,6 +154,90 @@ class Chart<Tx, Ty> {
 			throw "Chart: no spec is available";
 		}
 		return currentSpec;
+	}
+
+	/**
+	 * Replaces the chart definition on the live chart. The new spec is normalized and diffed
+	 * with core `SpecDiff`; only the affected layers are re-tick, re-measured or redrawn. Zoom
+	 * domains and hidden groups survive where their axis or group still exists, and the renderer
+	 * and container stay the same. Calling `update()` after `destroy()` throws.
+	 */
+	@:keep
+	public function update(spec:ChartSpec<Tx, Ty>):Void {
+		final currentRenderer = renderer;
+		final currentContainer = container;
+		if (currentRenderer == null || currentContainer == null) {
+			throw "Chart: update() cannot be called after destroy()";
+		}
+		final previousSpec = this.spec;
+		if (previousSpec == spec) {
+			resizeContainerIfChanged();
+			return;
+		}
+		final previousNormalized = normalized != null ? normalized : emptyNormalized(previousSpec);
+		final newNormalized = normalizeSpec(spec);
+		final nextNormalized = newNormalized != null ? newNormalized : emptyNormalized(spec);
+		final diff = SpecDiff.diff(previousNormalized, nextNormalized);
+		final layoutChanged = !SpecCompare.isSameLayout(previousSpec != null ? previousSpec.layout : null, spec.layout);
+		final interactionsChanged = !SpecCompare.isSameInteractions(previousSpec != null ? previousSpec.interactions : null,
+			spec.interactions);
+		final axisPlan = planAxes(nextNormalized);
+		if (!hasTrailChanges(diff) && !diff.legend && !layoutChanged && !interactionsChanged && !axisPlan.hasAnyChanges) {
+			this.spec = spec;
+			resizeContainerIfChanged();
+			return;
+		}
+		final axesChanged = axisPlan.hasAnyChanges;
+		final groupNamesChanged = !SpecCompare.isSameGroupNames(previousNormalized.groupNames, nextNormalized.groupNames);
+		final trailChanged = hasTrailChanges(diff);
+		canonicalizeTrailAxes(nextNormalized, axisPlan.canonical);
+		if (axesChanged) {
+			applyAxes(axisPlan, nextNormalized);
+		}
+		this.spec = spec;
+		rebuildTrails(diff, nextNormalized);
+		markChangedPairTrails(axisPlan.changedPairs, nextNormalized);
+		this.normalized = newNormalized;
+		pruneHiddenGroups(nextNormalized);
+		if (diff.legend || layoutChanged) {
+			rebuildLegend();
+		}
+		if (interactionsChanged) {
+			resetInteraction();
+		}
+		final isFullRepaint = axesChanged || layoutChanged || groupNamesChanged;
+		if (isFullRepaint || trailChanged) {
+			redrawAfterUpdate(currentRenderer, isFullRepaint);
+		}
+		if (!isFullRepaint && diff.legend) {
+			redrawLegend(currentRenderer, lastWidth, lastHeight);
+		}
+		final currentInteraction = interaction;
+		if (currentInteraction != null) {
+			currentInteraction.refreshHover();
+		}
+	}
+
+	function redrawLegend(renderer:Renderer, width:Float, height:Float):Void {
+		if (width <= 0 || height <= 0) {
+			return;
+		}
+		final frame = measureLayout(renderer, width, height);
+		drawLayoutDecorations(renderer, width, frame);
+	}
+
+	function redrawAfterUpdate(renderer:Renderer, isFullRepaint:Bool):Void {
+		if (resizeContainerIfChanged()) {
+			return;
+		}
+		if (lastWidth <= 0 || lastHeight <= 0) {
+			return;
+		}
+		if (isFullRepaint) {
+			repaint(renderer, lastWidth, lastHeight);
+			return;
+		}
+		repaintData(renderer, lastWidth, lastHeight);
 	}
 
 	@:keep
@@ -158,6 +252,8 @@ class Chart<Tx, Ty> {
 		if (width == 0 || height == 0) {
 			return;
 		}
+		lastWidth = width;
+		lastHeight = height;
 		currentRenderer.size(width, height);
 		repaint(currentRenderer, width, height);
 	}
@@ -191,9 +287,13 @@ class Chart<Tx, Ty> {
 	@:keep
 	public function rebuildLegend():Void {
 		final currentNormalized = normalized;
-		final layout = currentNormalized != null ? currentNormalized.layout : null;
+		if (currentNormalized == null) {
+			legend = null;
+			return;
+		}
+		final layout = currentNormalized.layout;
 		final info = layout != null ? layout.legend : null;
-		if (currentNormalized == null || info == null || !info.useLegend) {
+		if (info == null || !info.useLegend) {
 			legend = null;
 			return;
 		}
@@ -204,7 +304,373 @@ class Chart<Tx, Ty> {
 		if (spec.trails == null || spec.trails.length == 0) {
 			return null;
 		}
-		return SpecTools.normalize(spec, ColorPalettes.defaultColors);
+		final normalized = SpecTools.normalize(spec, ColorPalettes.defaultColors);
+		for (index => trail in normalized.trails) {
+			final source = spec.trails[index];
+			if (source != null && source.style == null) {
+				source.style = trail.style;
+			}
+		}
+		return normalized;
+	}
+
+	function emptyNormalized(spec:Null<ChartSpec<Tx, Ty>>):NormalizedChart<Tx, Ty> {
+		final groups:Map<String, Int> = new Map();
+		return {
+			trails: [],
+			groups: groups,
+			groupNames: [],
+			palette: [],
+			layout: spec != null ? spec.layout : null,
+			interactions: spec != null && spec.interactions != null ? spec.interactions : []
+		};
+	}
+
+	static function hasTrailChanges(diff:{trailFlags:Array<Null<Invalidation>>, removed:Array<Int>, legend:Bool}):Bool {
+		if (diff.removed.length > 0) {
+			return true;
+		}
+		for (flags in diff.trailFlags) {
+			if (flags == null || flags.any()) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	function planAxes(nextNormalized:NormalizedChart<Tx, Ty>):AxisPlan {
+		final newInfos = collectAxisInfos(nextNormalized);
+		final canonical:Map<String, AxisInfo> = new Map();
+		for (id => info in newInfos) {
+			final oldAxis = axes.get(id);
+			canonical.set(id, oldAxis != null ? oldAxis.info : info);
+		}
+		final pairs = pairOrderOf(nextNormalized);
+		final changedPairs:Map<String, Bool> = new Map();
+		var hasAnyChanges = false;
+		for (pairKey in pairs) {
+			final oldLayout = axisLayouts.get(pairKey);
+			final desired = axisInfosForPairIn(nextNormalized, pairKey);
+			if (desired == null) {
+				continue;
+			}
+			if (oldLayout == null || doPairInfosDiffer(oldLayout.infos, desired)) {
+				hasAnyChanges = true;
+				changedPairs.set(pairKey, true);
+			}
+		}
+		final oldPrimaryPair = primaryLayout != null ? primaryLayout.pairKey : null;
+		final newPrimaryPair = pairs.length > 0 ? pairs[0] : null;
+		if (oldPrimaryPair != newPrimaryPair) {
+			hasAnyChanges = true;
+		}
+		for (pairKey in axisLayouts.keys()) {
+			if (!pairs.contains(pairKey)) {
+				hasAnyChanges = true;
+			}
+		}
+		return {newInfos: newInfos, canonical: canonical, changedPairs: changedPairs, hasAnyChanges: hasAnyChanges};
+	}
+
+	function doPairInfosDiffer(current:Array<AxisInfo>, next:Array<AxisInfo>):Bool {
+		if (current.length != next.length) {
+			return true;
+		}
+		for (index in 0...next.length) {
+			final oldInfo = current[index];
+			final newInfo = next[index];
+			if (oldInfo.id != newInfo.id) {
+				return true;
+			}
+			final oldOriginal = originalTickInfos.get(oldInfo.id);
+			final oldTick = oldOriginal != null ? oldOriginal : oldInfo.tickInfo;
+			if (!AxisInfoTools.isSameConfig(oldInfo, newInfo) || !AxisInfoTools.isSameTickInfo(oldTick, newInfo.tickInfo)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	function collectAxisInfos(normalized:NormalizedChart<Tx, Ty>):Map<String, AxisInfo> {
+		final infos:Map<String, AxisInfo> = new Map();
+		for (trail in normalized.trails) {
+			final axisInfos = trail.axisInfo != null ? trail.axisInfo : [];
+			for (info in axisInfos) {
+				infos.set(info.id, info);
+			}
+			final value = trail.valueAxisInfo;
+			if (value != null) {
+				infos.set(value.id, value);
+			}
+		}
+		return infos;
+	}
+
+	function canonicalizeTrailAxes(normalized:NormalizedChart<Tx, Ty>, canonical:Map<String, AxisInfo>):Void {
+		for (trail in normalized.trails) {
+			final axisInfos = trail.axisInfo;
+			if (axisInfos != null) {
+				trail.axisInfo = axisInfos.map(info -> {
+					final mapped = canonical.get(info.id);
+					return mapped != null ? mapped : info;
+				});
+			}
+			final value = trail.valueAxisInfo;
+			if (value != null) {
+				final mappedValue = canonical.get(value.id);
+				trail.valueAxisInfo = mappedValue != null ? mappedValue : value;
+			}
+		}
+	}
+
+	function applyAxes(plan:AxisPlan, nextNormalized:NormalizedChart<Tx, Ty>):Void {
+		mergeAxisInfos(plan);
+		final pairs = pairOrderOf(nextNormalized);
+		for (pairKey in pairs) {
+			final desired = axisInfosForPairIn(nextNormalized, pairKey);
+			if (desired == null) {
+				continue;
+			}
+			final existing = axisLayouts.get(pairKey);
+			if (existing == null) {
+				axisLayouts.set(pairKey, new AxisLayout(pairKey, desired));
+			} else {
+				syncLayoutInfos(existing, desired);
+			}
+		}
+		removeUnusedLayouts(pairs);
+		rebuildAxisWrappers(pairs);
+		updateOriginalDomains(plan);
+		applyZoomDomains();
+	}
+
+	function mergeAxisInfos(plan:AxisPlan):Void {
+		for (id => source in plan.newInfos) {
+			final target = plan.canonical.get(id);
+			if (target == null || target == source) {
+				continue;
+			}
+			final oldOriginal = originalTickInfos.get(id);
+			final oldTick = oldOriginal != null ? oldOriginal : target.tickInfo;
+			final tickChanged = !AxisInfoTools.isSameTickInfo(oldTick, source.tickInfo);
+			final isZoomed = zoomDomains.exists(id);
+			AxisInfoTools.mergeInto(target, source, !isZoomed || tickChanged);
+		}
+	}
+
+	static function syncLayoutInfos(layout:AxisLayout, desired:Array<AxisInfo>):Void {
+		final haveIdsChanged = !isSameAxisIds(layout.infos, desired);
+		layout.infos.resize(0);
+		for (info in desired) {
+			layout.infos.push(info);
+		}
+		if (haveIdsChanged) {
+			layout.axisCalc.ticksPerInfo = [for (_ in layout.infos) []];
+		}
+	}
+
+	static function isSameAxisIds(current:Array<AxisInfo>, next:Array<AxisInfo>):Bool {
+		if (current.length != next.length) {
+			return false;
+		}
+		for (index in 0...current.length) {
+			if (current[index].id != next[index].id) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	function removeUnusedLayouts(pairs:Array<String>):Void {
+		final remove:Array<String> = [];
+		for (pairKey in axisLayouts.keys()) {
+			if (!pairs.contains(pairKey)) {
+				remove.push(pairKey);
+			}
+		}
+		for (pairKey in remove) {
+			axisLayouts.remove(pairKey);
+		}
+	}
+
+	function rebuildAxisWrappers(pairs:Array<String>):Void {
+		final slots:Array<{pairKey:String, layout:AxisLayout, info:AxisInfo}> = [];
+		for (pairKey in pairs) {
+			final layout = axisLayouts.get(pairKey);
+			if (layout == null) {
+				continue;
+			}
+			for (info in layout.infos) {
+				slots.push({pairKey: pairKey, layout: layout, info: info});
+			}
+		}
+		final newOrder:Array<Axis> = [];
+		final activeIds:Map<String, Bool> = new Map();
+		for (slot in slots) {
+			if (activeIds.exists(slot.info.id)) {
+				continue;
+			}
+			activeIds.set(slot.info.id, true);
+			final existing = axes.get(slot.info.id);
+			if (existing != null && existing.pairKey == slot.pairKey) {
+				newOrder.push(existing);
+				continue;
+			}
+			final axis = new Axis(slot.pairKey, slot.info);
+			axis.attach(slot.layout);
+			axes.set(slot.info.id, axis);
+			newOrder.push(axis);
+		}
+		final remove:Array<String> = [];
+		for (id in axes.keys()) {
+			if (!activeIds.exists(id)) {
+				remove.push(id);
+			}
+		}
+		for (id in remove) {
+			axes.remove(id);
+		}
+		axisOrder = newOrder;
+		primaryLayout = pairs.length > 0 ? axisLayouts.get(pairs[0]) : null;
+	}
+
+	function updateOriginalDomains(plan:AxisPlan):Void {
+		final activeIds:Map<String, Bool> = new Map();
+		for (axis in axisOrder) {
+			activeIds.set(axis.info.id, true);
+			final source = plan.newInfos.get(axis.info.id);
+			final tick = source != null ? source.tickInfo : axis.info.tickInfo;
+			if (tick != null) {
+				originalTickInfos.set(axis.info.id, tick);
+			}
+			originalTickMargins.set(axis.info.id, source != null ? source.tickMargin : axis.info.tickMargin);
+		}
+		pruneMap(originalTickInfos, activeIds);
+		pruneMap(originalTickMargins, activeIds);
+		pruneMap(zoomDomains, activeIds);
+	}
+
+	static function pruneMap<K, V>(map:Map<K, V>, keep:Map<K, Bool>):Void {
+		final remove:Array<K> = [];
+		for (key in map.keys()) {
+			if (!keep.exists(key)) {
+				remove.push(key);
+			}
+		}
+		for (key in remove) {
+			map.remove(key);
+		}
+	}
+
+	function applyZoomDomains():Void {
+		for (axis in axisOrder) {
+			final domain = zoomDomains.get(axis.info.id);
+			if (domain != null) {
+				axis.setDomain(domain.min, domain.max, DomainEvent.ZoomDomain);
+			}
+		}
+	}
+
+	function rebuildTrails(diff:{trailFlags:Array<Null<Invalidation>>, removed:Array<Int>, legend:Bool},
+			nextNormalized:NormalizedChart<Tx, Ty>):Void {
+		final currentRenderer = renderer;
+		if (currentRenderer == null) {
+			return;
+		}
+		final oldTrails = trails;
+		final oldInvalidations = trailInvalidations;
+		for (index in diff.removed) {
+			if (index < oldTrails.length) {
+				oldTrails[index].setHovered(null);
+			}
+		}
+		final newTrails:Array<TrailRenderer<Dynamic, Dynamic>> = [];
+		final newInvalidations:Array<Null<Invalidation>> = [];
+		for (index => flags in diff.trailFlags) {
+			final info = nextNormalized.trails[index];
+			final previous = index < oldTrails.length ? oldTrails[index] : null;
+			if (flags == null || previous == null) {
+				newTrails.push(createTrail(info, index, currentRenderer));
+				final pending = new Invalidation();
+				pending.mark(InvalidationFlag.Layout);
+				newInvalidations.push(pending);
+				continue;
+			}
+			previous.setTrailInfo(info);
+			final id = info.id;
+			if (id != null) {
+				previous.id = id;
+			}
+			final pending = flags.copy();
+			final oldPending = index < oldInvalidations.length ? oldInvalidations[index] : null;
+			if (oldPending != null) {
+				pending.merge(oldPending);
+			}
+			newTrails.push(previous);
+			newInvalidations.push(pending);
+		}
+		trails = newTrails;
+		trailInvalidations = newInvalidations;
+	}
+
+	function markChangedPairTrails(changedPairs:Map<String, Bool>, nextNormalized:NormalizedChart<Tx, Ty>):Void {
+		if (!changedPairs.keys().hasNext()) {
+			return;
+		}
+		for (index => info in nextNormalized.trails) {
+			final pairKey = pairKeyOf(info);
+			if (pairKey == null || !changedPairs.exists(pairKey)) {
+				continue;
+			}
+			final pending = trailInvalidations[index];
+			final flags = pending != null ? pending : new Invalidation();
+			flags.mark(InvalidationFlag.Axes);
+			trailInvalidations[index] = flags;
+		}
+	}
+
+	function pruneHiddenGroups(nextNormalized:NormalizedChart<Tx, Ty>):Void {
+		final remove:Array<String> = [];
+		for (group in hiddenGroups.keys()) {
+			if (!nextNormalized.groupNames.contains(group)) {
+				remove.push(group);
+			}
+		}
+		for (group in remove) {
+			hiddenGroups.remove(group);
+		}
+	}
+
+	function resetInteraction():Void {
+		final current = interaction;
+		if (current != null) {
+			current.destroy();
+		}
+		interaction = buildInteraction();
+	}
+
+	function buildInteraction():InteractionManager {
+		final currentNormalized = normalized;
+		if (currentNormalized != null) {
+			return new InteractionManager(this, eventBus, currentNormalized.interactions);
+		}
+		final currentSpec = spec;
+		final interactions = currentSpec != null && currentSpec.interactions != null ? currentSpec.interactions : [InteractionSpec.Tooltip];
+		return new InteractionManager(this, eventBus, interactions);
+	}
+
+	function resizeContainerIfChanged():Bool {
+		final currentContainer = container;
+		if (currentContainer == null) {
+			return false;
+		}
+		final width = currentContainer.clientWidth;
+		final height = currentContainer.clientHeight;
+		if (width <= 0 || height <= 0 || (width == lastWidth && height == lastHeight)) {
+			return false;
+		}
+		resize();
+		return true;
 	}
 
 	static function createRenderer(kind:Null<RendererKind>):Renderer {
@@ -228,7 +694,7 @@ class Chart<Tx, Ty> {
 			if (pairKey == null || axisLayouts.exists(pairKey)) {
 				continue;
 			}
-			final infos = axisInfosForPair(pairKey);
+			final infos = axisInfosForPairIn(currentNormalized, pairKey);
 			if (infos == null) {
 				continue;
 			}
@@ -259,11 +725,7 @@ class Chart<Tx, Ty> {
 		}
 	}
 
-	function axisInfosForPair(pairKey:String):Null<Array<AxisInfo>> {
-		final currentNormalized = normalized;
-		if (currentNormalized == null) {
-			return null;
-		}
+	function axisInfosForPairIn(currentNormalized:NormalizedChart<Tx, Ty>, pairKey:String):Null<Array<AxisInfo>> {
 		var plot:Null<Array<AxisInfo>> = null;
 		var value:Null<AxisInfo> = null;
 		for (trail in currentNormalized.trails) {
@@ -285,6 +747,20 @@ class Chart<Tx, Ty> {
 			infos.push(value);
 		}
 		return infos;
+	}
+
+	function pairOrderOf(normalized:NormalizedChart<Tx, Ty>):Array<String> {
+		final pairs:Array<String> = [];
+		for (trail in normalized.trails) {
+			if (trail.type == pie || trail.type == geo) {
+				continue;
+			}
+			final pairKey = pairKeyOf(trail);
+			if (pairKey != null && !pairs.contains(pairKey)) {
+				pairs.push(pairKey);
+			}
+		}
+		return pairs;
 	}
 
 	static function hasAxis(infos:Array<AxisInfo>, id:String):Bool {
@@ -461,16 +937,25 @@ class Chart<Tx, Ty> {
 			coreCoordinateSystem = new CoordinateSystem();
 		}
 		drawAxisOverlay(renderer);
+		drawDataLayer(renderer, width, height, didGrowGutters);
+		drawLayoutDecorations(renderer, width, frame);
+		clearLayer(renderer, Layer.hover);
+	}
+
+	function repaintData(renderer:Renderer, width:Float, height:Float):Void {
+		drawDataLayer(renderer, width, height, false);
+		clearLayer(renderer, Layer.hover);
+	}
+
+	function drawDataLayer(renderer:Renderer, width:Float, height:Float, axesMoved:Bool):Void {
 		ensureTrails(renderer);
 		renderer.beginLayer(Layer.data);
 		drawFrame(renderer, plotRect, width, height);
 		for (axis in axisOrder) {
 			axis.drawGridlines(renderer, plotRect);
 		}
-		drawTrails(didGrowGutters);
+		drawTrails(axesMoved);
 		renderer.endLayer();
-		drawLayoutDecorations(renderer, width, frame);
-		clearLayer(renderer, Layer.hover);
 	}
 
 	function measureLayout(renderer:Renderer, width:Float, height:Float):LayoutFrame {

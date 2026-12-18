@@ -237,6 +237,7 @@ class InteractionManager {
 			trail.setHovered(trail == renderer ? pick : null);
 		}
 		if (previous != null && previous != renderer) {
+			previous.setHovered(null);
 			previous.redrawHover();
 		}
 		renderer.redrawHover();
@@ -246,6 +247,9 @@ class InteractionManager {
 		final owner = currentOwner;
 		for (trail in chart.trails) {
 			trail.setHovered(null);
+		}
+		if (owner != null) {
+			owner.setHovered(null);
 		}
 		currentOwner = null;
 		currentPick = null;

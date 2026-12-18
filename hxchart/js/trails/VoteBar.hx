@@ -54,6 +54,9 @@ class VoteBar<Tx, Ty> implements TrailRenderer<Tx, Ty> {
 	public function setTrailInfo(info:TrailInfo<Tx, Ty>):Void {
 		trailInfo = info;
 		voteBarCalc.trailInfo = info;
+		if (info.id != null) {
+			id = info.id;
+		}
 	}
 
 	public function refresh(flags:Invalidation):Void {

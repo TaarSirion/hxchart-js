@@ -82,6 +82,11 @@
   and the legend, and re-evaluates the hover without changing zoom domains; `InteractionManager`
   turns legend clicks into toggles, dispatches `ChartEvent.LegendToggle`, and never treats them as
   data picks or pan starts. Dimmed legend nodes stay clickable.
+- Add live spec updates: `Chart.update(spec)` normalizes the new spec, diffs trails and the legend
+  with core `SpecDiff`, preserves zoom domains and hidden groups (dropping removed axes and groups),
+  and reuses surviving trail renderers while adding or removing the changed ones. Only the affected
+  data, axis, layout and legend layers repaint; unchanged specs are a no-op, palette-only legend
+  changes redraw the legend without re-ticking axes, and `getSpec()` returns the exact last spec.
 
 ### Patch changes
 
