@@ -338,7 +338,7 @@ class Chart<Tx, Ty> {
 			}
 			zoomDomains.remove(axisId);
 			restoreOriginalTickInfo(axisId);
-			markTrailsForAxes();
+			markTrailInvalidations(InvalidationFlag.Axes);
 			resize();
 			return;
 		}
@@ -348,7 +348,7 @@ class Chart<Tx, Ty> {
 		}
 		zoomDomains.set(axisId, {min: min, max: max});
 		axis.setDomain(min, max, event);
-		markTrailsForAxes();
+		markTrailInvalidations(InvalidationFlag.Axes);
 		resize();
 	}
 
@@ -376,8 +376,27 @@ class Chart<Tx, Ty> {
 		final hadZoom = zoomDomains.keys().hasNext();
 		zoomDomains.clear();
 		if (hadZoom || changed) {
-			markTrailsForAxes();
+			markTrailInvalidations(InvalidationFlag.Axes);
 			resize();
+		}
+	}
+
+	/**
+	 * Flips a group's hidden state, redraws the chart with that state and re-evaluates the hover
+	 * under the pointer. Zoom domains and tick margins are left unchanged.
+	 */
+	@:keep
+	public function toggleGroup(group:String):Void {
+		if (hiddenGroups.exists(group)) {
+			hiddenGroups.remove(group);
+		} else {
+			hiddenGroups.set(group, true);
+		}
+		markTrailInvalidations(InvalidationFlag.Layout);
+		resize();
+		final currentInteraction = interaction;
+		if (currentInteraction != null) {
+			currentInteraction.refreshHover();
 		}
 	}
 
@@ -397,11 +416,11 @@ class Chart<Tx, Ty> {
 		return Math.abs(min - original.min) <= tolerance && Math.abs(max - original.max) <= tolerance;
 	}
 
-	function markTrailsForAxes():Void {
+	function markTrailInvalidations(flag:InvalidationFlag):Void {
 		for (index in 0...trailInvalidations.length) {
 			final pending = trailInvalidations[index];
 			final flags = pending != null ? pending : new Invalidation();
-			flags.mark(InvalidationFlag.Axes);
+			flags.mark(flag);
 			trailInvalidations[index] = flags;
 		}
 	}

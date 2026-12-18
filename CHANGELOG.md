@@ -78,6 +78,10 @@
   at the cursor rate, suppresses the click after a drag, clears and re-picks hover after each
   domain change, and resets on double-click. The demo scatter, line, bar, vote-bar, scatter-style
   and long-label slots enable both-axis zoom, the date slot zooms only x, and pie/geo ignore zoom.
+- Add legend toggling: `Chart.toggleGroup` flips a group between hidden and visible, redraws trails
+  and the legend, and re-evaluates the hover without changing zoom domains; `InteractionManager`
+  turns legend clicks into toggles, dispatches `ChartEvent.LegendToggle`, and never treats them as
+  data picks or pan starts. Dimmed legend nodes stay clickable.
 
 ### Patch changes
 

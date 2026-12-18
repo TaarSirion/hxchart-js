@@ -187,6 +187,12 @@ class InteractionManager {
 			suppressClick = false;
 			return;
 		}
+		final legendGroup = legendGroupAt(local);
+		if (legendGroup != null) {
+			chart.toggleGroup(legendGroup);
+			bus.dispatch(ChartEvent.LegendToggle(legendGroup));
+			return;
+		}
 		if (zoomEnabled && recordDoubleClick(local)) {
 			resetZoom();
 			return;
@@ -201,6 +207,11 @@ class InteractionManager {
 			return;
 		}
 		events.onClick(found.renderer.buildEventObject(found.pick));
+	}
+
+	function legendGroupAt(local:Point):Null<String> {
+		final currentLegend = chart.legend;
+		return currentLegend != null ? currentLegend.hit(local) : null;
 	}
 
 	function recordDoubleClick(local:Point):Bool {
@@ -296,9 +307,12 @@ class InteractionManager {
 		}
 		final local = localPosition(event);
 		lastMouse = local;
+		suppressClick = false;
+		if (legendGroupAt(local) != null) {
+			return;
+		}
 		dragging = true;
 		dragMoved = false;
-		suppressClick = false;
 		dragStartLocal = local;
 		dragStartDomains = new Map();
 		for (axis in zoomableAxes()) {
@@ -452,7 +466,8 @@ class InteractionManager {
 		refreshHover();
 	}
 
-	function refreshHover():Void {
+	/** Re-evaluates the hover under the last pointer position, redrawing its highlight and tooltip. */
+	public function refreshHover():Void {
 		final local = lastMouse;
 		if (local == null || dragging) {
 			return;
